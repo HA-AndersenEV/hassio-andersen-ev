@@ -8,16 +8,38 @@ rather than exercising Home Assistant's internal flow manager.
 """
 
 import json
+from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
 from homeassistant import data_entry_flow
 from homeassistant.data_entry_flow import FlowResultType
 
-from andersen_ev.config_flow import CannotConnect, ConfigFlow, InvalidAuth, validate_input
-from andersen_ev.const import CONF_EMAIL, CONF_PASSWORD
+from andersen_ev.config_flow import (
+    CannotConnect,
+    ConfigFlow,
+    InvalidAuth,
+    OptionsFlowHandler,
+    lifetime_energy_options,
+    lifetime_energy_suggested_values,
+    validate_input,
+)
+from andersen_ev.const import (
+    CONF_EMAIL,
+    CONF_LIFETIME_ENERGY_DATE,
+    CONF_LIFETIME_ENERGY_FROM,
+    CONF_LIFETIME_ENERGY_START,
+    CONF_PASSWORD,
+    LIFETIME_ENERGY_START_ALL,
+    LIFETIME_ENERGY_START_DATE,
+    LIFETIME_ENERGY_START_NOW,
+)
 from andersen_ev.konnect.exceptions import AndersenAuthError, AndersenConnectionError
+
+ALL_HISTORY = {CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_ALL}
 
 MANIFEST_PATH = Path(__file__).parent.parent / "manifest.json"
 
@@ -97,7 +119,7 @@ class TestAsyncStepUser:
     async def test_success_sets_unique_id_and_creates_entry(self):
         """A successful sign-in sets the unique id (lowercased email) before creating the entry."""
         flow = _make_flow()
-        user_input = {CONF_EMAIL: "Test@Example.com", CONF_PASSWORD: "testpass"}
+        user_input = {CONF_EMAIL: "Test@Example.com", CONF_PASSWORD: "testpass", **ALL_HISTORY}
 
         with _patch_konnect_client():
             result = await flow.async_step_user(user_input)
@@ -106,14 +128,15 @@ class TestAsyncStepUser:
         flow._abort_if_unique_id_configured.assert_called_once_with()
         assert result["type"] is FlowResultType.CREATE_ENTRY
         assert result["title"] == "Andersen EV (Test@Example.com)"
-        assert result["data"] == user_input
+        assert result["data"] == {CONF_EMAIL: "Test@Example.com", CONF_PASSWORD: "testpass"}
+        assert result["options"] == {}
 
     @pytest.mark.asyncio
     async def test_duplicate_email_aborts(self):
         """A second entry for an already-configured email aborts instead of being created."""
         flow = _make_flow()
         flow._abort_if_unique_id_configured = MagicMock(side_effect=data_entry_flow.AbortFlow("already_configured"))
-        user_input = {CONF_EMAIL: "test@example.com", CONF_PASSWORD: "testpass"}
+        user_input = {CONF_EMAIL: "test@example.com", CONF_PASSWORD: "testpass", **ALL_HISTORY}
 
         with _patch_konnect_client():
             with pytest.raises(data_entry_flow.AbortFlow) as exc_info:
@@ -126,7 +149,7 @@ class TestAsyncStepUser:
     async def test_invalid_auth_shows_form_error_without_setting_unique_id(self):
         """An invalid-auth failure re-shows the form and never touches the unique id."""
         flow = _make_flow()
-        user_input = {CONF_EMAIL: "test@example.com", CONF_PASSWORD: "wrong"}
+        user_input = {CONF_EMAIL: "test@example.com", CONF_PASSWORD: "wrong", **ALL_HISTORY}
 
         with _patch_konnect_client(auth_error=AndersenAuthError("Failed to sign in")):
             result = await flow.async_step_user(user_input)
@@ -140,7 +163,7 @@ class TestAsyncStepUser:
     async def test_cannot_connect_shows_form_error_without_setting_unique_id(self):
         """A connection failure re-shows the form and never touches the unique id."""
         flow = _make_flow()
-        user_input = {CONF_EMAIL: "test@example.com", CONF_PASSWORD: "testpass"}
+        user_input = {CONF_EMAIL: "test@example.com", CONF_PASSWORD: "testpass", **ALL_HISTORY}
 
         with _patch_konnect_client(auth_error=AndersenConnectionError("boom")):
             result = await flow.async_step_user(user_input)
@@ -165,7 +188,7 @@ class TestAsyncStepUser:
     async def test_unexpected_exception_shows_unknown_error(self):
         """An exception that escapes validate_input's own handling shows the 'unknown' error."""
         flow = _make_flow()
-        user_input = {CONF_EMAIL: "test@example.com", CONF_PASSWORD: "testpass"}
+        user_input = {CONF_EMAIL: "test@example.com", CONF_PASSWORD: "testpass", **ALL_HISTORY}
 
         with patch("andersen_ev.config_flow.validate_input", AsyncMock(side_effect=Exception("boom"))):
             result = await flow.async_step_user(user_input)
@@ -358,3 +381,191 @@ class TestManifest:
         manifest = json.loads(MANIFEST_PATH.read_text())
 
         assert manifest["single_config_entry"] is True
+
+
+NOW = datetime(2026, 11, 19, 9, 30, tzinfo=UTC)
+START_FROM_NOV_19 = {CONF_LIFETIME_ENERGY_FROM: "2026-11-19T09:00:00+00:00"}
+
+
+@pytest.fixture
+def frozen_now():
+    """Pin the time the Lifetime Energy start is worked out against."""
+    with patch("andersen_ev.config_flow.dt_util.now", return_value=NOW):
+        yield
+
+
+@pytest.mark.usefixtures("frozen_now")
+class TestLifetimeEnergyOptions:
+    """Tests for lifetime_energy_options()."""
+
+    @pytest.mark.parametrize(
+        ("user_input", "options", "expected"),
+        [
+            pytest.param(
+                {CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_ALL},
+                {**START_FROM_NOV_19, "other": 1},
+                {"other": 1},
+                id="all_history_removes_the_start",
+            ),
+            pytest.param(
+                {CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_NOW, CONF_LIFETIME_ENERGY_DATE: "2026-05-01"},
+                {},
+                {CONF_LIFETIME_ENERGY_FROM: NOW.isoformat()},
+                id="now_ignores_the_date",
+            ),
+            pytest.param(
+                {CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_DATE, CONF_LIFETIME_ENERGY_DATE: "2026-05-01"},
+                {},
+                {CONF_LIFETIME_ENERGY_FROM: "2026-05-01T00:00:00+00:00"},
+                id="date_counts_from_local_midnight",
+            ),
+            pytest.param(
+                {CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_DATE, CONF_LIFETIME_ENERGY_DATE: "2026-11-19"},
+                START_FROM_NOV_19,
+                START_FROM_NOV_19,
+                id="same_date_keeps_the_time_of_day",
+            ),
+            pytest.param(
+                {CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_DATE, CONF_LIFETIME_ENERGY_DATE: "2026-11-18"},
+                START_FROM_NOV_19,
+                {CONF_LIFETIME_ENERGY_FROM: "2026-11-18T00:00:00+00:00"},
+                id="different_date_replaces_the_start",
+            ),
+        ],
+    )
+    def test_valid_input(self, user_input: dict[str, Any], options: dict[str, Any], expected: dict[str, Any]) -> None:
+        """Each choice is saved as the matching count-from timestamp, keeping other options."""
+        assert lifetime_energy_options(user_input, options) == (expected, {})
+
+    @pytest.mark.parametrize(
+        ("date_value", "error"),
+        [
+            pytest.param(None, "date_required", id="no_date"),
+            pytest.param("2026-11-20", "date_in_future", id="future_date"),
+        ],
+    )
+    def test_invalid_date_keeps_the_options(self, date_value: str | None, error: str) -> None:
+        """A missing or future date is reported against the date field."""
+        user_input = {CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_DATE, CONF_LIFETIME_ENERGY_DATE: date_value}
+
+        assert lifetime_energy_options(user_input, START_FROM_NOV_19) == (
+            START_FROM_NOV_19,
+            {CONF_LIFETIME_ENERGY_DATE: error},
+        )
+
+    @pytest.mark.parametrize(
+        ("options", "expected"),
+        [
+            pytest.param({}, {CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_ALL}, id="all_history"),
+            pytest.param(
+                START_FROM_NOV_19,
+                {CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_DATE, CONF_LIFETIME_ENERGY_DATE: "2026-11-19"},
+                id="start_shown_as_its_date",
+            ),
+        ],
+    )
+    def test_suggested_values(self, options: dict[str, Any], expected: dict[str, Any]) -> None:
+        """The form shows a saved start as a date, and no start as every session."""
+        assert lifetime_energy_suggested_values(options) == expected
+
+
+@pytest.mark.usefixtures("frozen_now")
+class TestAsyncStepUserLifetimeEnergy:
+    """Tests for the Lifetime Energy start chosen when the integration is added."""
+
+    async def test_start_is_saved_as_an_option(self) -> None:
+        """The start chosen when adding the integration goes in the options, not the data."""
+        flow = _make_flow()
+        user_input = {
+            CONF_EMAIL: "test@example.com",
+            CONF_PASSWORD: "testpass",
+            CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_NOW,
+        }
+
+        with _patch_konnect_client():
+            result = await flow.async_step_user(user_input)
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"] == {CONF_EMAIL: "test@example.com", CONF_PASSWORD: "testpass"}
+        assert result["options"] == {CONF_LIFETIME_ENERGY_FROM: NOW.isoformat()}
+
+    async def test_invalid_date_shows_error_without_signing_in(self) -> None:
+        """A bad date is reported before trying the credentials."""
+        flow = _make_flow()
+        user_input = {
+            CONF_EMAIL: "test@example.com",
+            CONF_PASSWORD: "testpass",
+            CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_DATE,
+        }
+
+        with patch("andersen_ev.config_flow.validate_input", AsyncMock()) as mock_validate:
+            result = await flow.async_step_user(user_input)
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {CONF_LIFETIME_ENERGY_DATE: "date_required"}
+        mock_validate.assert_not_awaited()
+
+
+def _make_options_flow() -> OptionsFlowHandler:
+    """Create an OptionsFlowHandler with the framework hooks stubbed out."""
+    flow = OptionsFlowHandler()
+    setattr(
+        flow,
+        "async_create_entry",
+        MagicMock(side_effect=lambda **kwargs: {"type": FlowResultType.CREATE_ENTRY, **kwargs}),
+    )
+    setattr(flow, "async_show_form", MagicMock(side_effect=lambda **kwargs: {"type": FlowResultType.FORM, **kwargs}))
+    return flow
+
+
+def _suggested_values(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Return the suggested value of each field in a shown form."""
+    return {
+        str(key): key.description["suggested_value"]
+        for key in result["data_schema"].schema
+        if key.description and "suggested_value" in key.description
+    }
+
+
+@pytest.mark.usefixtures("frozen_now")
+class TestOptionsFlow:
+    """Tests for OptionsFlowHandler."""
+
+    @pytest.fixture(autouse=True)
+    def entry_options(self):
+        """Give the flow an entry whose options the test sets."""
+        with patch.object(OptionsFlowHandler, "config_entry", new_callable=PropertyMock) as mock_entry:
+            mock_entry.return_value = MagicMock(options=START_FROM_NOV_19)
+            yield mock_entry
+
+    async def test_form_shows_the_current_start(self) -> None:
+        """The options form opens showing the saved start."""
+        result = await _make_options_flow().async_step_init()
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {}
+        assert _suggested_values(result) == {
+            CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_DATE,
+            CONF_LIFETIME_ENERGY_DATE: "2026-11-19",
+        }
+
+    async def test_saving_updates_the_start(self) -> None:
+        """Saving the form stores the new start."""
+        result = await _make_options_flow().async_step_init({CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_NOW})
+
+        assert result["type"] is FlowResultType.CREATE_ENTRY
+        assert result["data"] == {CONF_LIFETIME_ENERGY_FROM: NOW.isoformat()}
+
+    async def test_invalid_date_shows_error_and_keeps_input(self) -> None:
+        """A bad date re-shows the form with what the user entered."""
+        user_input = {CONF_LIFETIME_ENERGY_START: LIFETIME_ENERGY_START_DATE, CONF_LIFETIME_ENERGY_DATE: "2026-12-25"}
+
+        result = await _make_options_flow().async_step_init(user_input)
+
+        assert result["type"] is FlowResultType.FORM
+        assert result["errors"] == {CONF_LIFETIME_ENERGY_DATE: "date_in_future"}
+        assert _suggested_values(result) == user_input
+
+    def test_config_flow_offers_the_options_flow(self) -> None:
+        """The integration offers the options flow."""
+        assert isinstance(ConfigFlow.async_get_options_flow(MagicMock()), OptionsFlowHandler)

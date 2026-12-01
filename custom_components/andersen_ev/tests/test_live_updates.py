@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from andersen_ev import AndersenEvCoordinator
+from andersen_ev.charge_history import ChargeHistory
 from andersen_ev.const import LIVE_STATUS_TIMEOUT, SUBSCRIPTION_RETRY_MAX, SUBSCRIPTION_RETRY_MIN
 from andersen_ev.konnect.device import KonnectDevice
 from andersen_ev.konnect.exceptions import AndersenAuthError, AndersenSubscriptionError
@@ -37,6 +38,7 @@ class _Harness:
         self.coordinator._subscription_failing = set()
         self.coordinator._live_status_received = {}
         self.coordinator._live_timeout_unsubs = {}
+        self.coordinator.charge_histories = {}
         self.coordinator.hass = MagicMock()
         self.coordinator.config_entry = self.entry
         setattr(self.coordinator, "async_update_listeners", self.listeners)
@@ -277,6 +279,7 @@ async def test_removed_device_state_is_dropped(mock_device: KonnectDevice) -> No
     coordinator._subscription_tasks = {mock_device.device_id: task}
     coordinator._mark_subscription_lost(mock_device, "down", 5)
     coordinator._live_status_event(mock_device.device_id)
+    coordinator.charge_histories[mock_device.device_id] = ChargeHistory()
     unsub = cast(MagicMock, coordinator._live_timeout_unsubs[mock_device.device_id])
 
     coordinator.async_start_subscriptions()
@@ -287,6 +290,7 @@ async def test_removed_device_state_is_dropped(mock_device: KonnectDevice) -> No
     assert coordinator._live_timeout_unsubs == {}
     assert coordinator._subscription_failing == set()
     assert coordinator._live_status_received == {}
+    assert coordinator.charge_histories == {}
 
 
 async def test_stop_subscriptions_cancels_and_waits() -> None:
@@ -467,3 +471,19 @@ def test_update_device_registry_skips_unregistered_and_empty(
 
     device_registry.async_update_device.assert_called_once()
     assert device_registry.async_update_device.call_args.kwargs["sw_version"] == "630"
+
+
+def test_payload_updates_energy_totals(mock_device: KonnectDevice) -> None:
+    """The live session's energy reaches Lifetime Energy as each payload arrives, not at the next poll."""
+    harness = _Harness()
+    harness.entry.options = {}
+    history = ChargeHistory()
+    history.merge([{"uuid": "log", "startDateTime": "2026-11-19T08:55:51.000Z", "chargeEnergyTotal": 1.0}])
+    harness.coordinator.charge_histories[mock_device.device_id] = history
+
+    harness.coordinator._handle_subscription_payload(
+        mock_device, {**INITIAL, "chargeStatus": {"start": "2026-11-19T08:55:46Z", "chargeEnergyTotal": 1.5}}
+    )
+
+    assert history.total == 1.5
+    harness.listeners.assert_called_once()

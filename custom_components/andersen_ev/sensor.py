@@ -47,9 +47,6 @@ CONNECTOR_STATE_OPTIONS = [
     "unknown",
 ]
 
-# REST getDevice info field, in Wh.
-LIFETIME_ENERGY_FIELD = "lifetimeEnergyDelivered"
-
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -250,7 +247,7 @@ def _build_entities_for_device(coordinator: AndersenEvCoordinator, device) -> li
     )
     entities.append(AndersenEvSolarPowerSensor(coordinator, device))
 
-    # Energy totals from the REST getDevice poll
+    # Energy totals from the charge history and the live session
     entities.append(AndersenEvLifetimeEnergySensor(coordinator, device))
     entities.append(AndersenEvDailyEnergySensor(coordinator, device))
 
@@ -714,20 +711,8 @@ class AndersenEvSolarPowerSensor(AndersenEvLiveSensor):
         return round(kilowatts * 1000, 1)
 
 
-def _lifetime_energy_wh(device: KonnectDevice) -> float | None:
-    """Return the lifetime energy delivered from the last REST getDevice poll, in Wh."""
-    value = device.last_rest_info.get(LIFETIME_ENERGY_FIELD)
-    if isinstance(value, bool) or not isinstance(value, int | float):
-        return None
-    return float(value)
-
-
-def _wh_to_kwh(value: float) -> float:
-    return round(value / 1000, 1)
-
-
-class AndersenEvRestEnergySensor(AndersenEvDeviceInfoMixin, CoordinatorEntity[AndersenEvCoordinator], SensorEntity):
-    """Base for energy sensors read from the polled REST lifetime energy total."""
+class AndersenEvTotalEnergySensor(AndersenEvDeviceInfoMixin, CoordinatorEntity[AndersenEvCoordinator], SensorEntity):
+    """Base for energy sensors worked out from the charge history and the live session."""
 
     _attr_has_entity_name = True
     _attr_device_class = SensorDeviceClass.ENERGY
@@ -749,18 +734,19 @@ class AndersenEvRestEnergySensor(AndersenEvDeviceInfoMixin, CoordinatorEntity[An
         )
         self._update_device_info_from_status()
 
+    def _total(self) -> float | None:
+        """Return the energy over every session, in kWh, or None until the charge history has loaded."""
+        history = self.coordinator.charge_histories.get(self._device.device_id)
+        return history.total if history else None
+
     @property
     def available(self) -> bool:
         """Return if the sensor is available."""
-        return (
-            self.coordinator.last_update_success
-            and self.coordinator.rest_available(self._device.device_id)
-            and _lifetime_energy_wh(self._device) is not None
-        )
+        return self.coordinator.last_update_success and self._total() is not None
 
 
-class AndersenEvLifetimeEnergySensor(AndersenEvRestEnergySensor):
-    """Total energy the charger has delivered over its lifetime."""
+class AndersenEvLifetimeEnergySensor(AndersenEvTotalEnergySensor):
+    """Total energy the charger has delivered, from the configured start onwards."""
 
     def __init__(self, coordinator: AndersenEvCoordinator, device: KonnectDevice) -> None:
         """Initialize the sensor."""
@@ -768,42 +754,43 @@ class AndersenEvLifetimeEnergySensor(AndersenEvRestEnergySensor):
 
     @property
     def native_value(self) -> float | None:
-        """Return the lifetime energy in kWh."""
-        if (lifetime := _lifetime_energy_wh(self._device)) is None:
+        """Return the energy in kWh."""
+        history = self.coordinator.charge_histories.get(self._device.device_id)
+        if history is None or history.counted is None:
             return None
-        return _wh_to_kwh(lifetime)
+        return round(history.counted, 3)
 
 
 @dataclass
 class DailyEnergyExtraStoredData(ExtraStoredData):
-    """The day being counted and the lifetime reading it started from, kept across restarts."""
+    """The day being counted and the total it started from, kept across restarts."""
 
     day: date | None
-    start_wh: float | None
+    start_kwh: float | None
 
     def as_dict(self) -> dict[str, Any]:
         """Return a dict representation of the data."""
-        return {"day": self.day.isoformat() if self.day else None, "start_wh": self.start_wh}
+        return {"day": self.day.isoformat() if self.day else None, "start_kwh": self.start_kwh}
 
     @classmethod
     def from_dict(cls, restored: dict[str, Any]) -> Self | None:
         """Build the data from a stored dict, or None if it can't be read."""
         try:
             day = date.fromisoformat(restored["day"]) if restored["day"] else None
-            start_wh = float(restored["start_wh"]) if restored["start_wh"] is not None else None
+            start_kwh = float(restored["start_kwh"]) if restored["start_kwh"] is not None else None
         except KeyError, TypeError, ValueError:
             return None
-        return cls(day, start_wh)
+        return cls(day, start_kwh)
 
 
-class AndersenEvDailyEnergySensor(AndersenEvRestEnergySensor, RestoreEntity):
-    """Energy delivered since local midnight, worked out from the lifetime total."""
+class AndersenEvDailyEnergySensor(AndersenEvTotalEnergySensor, RestoreEntity):
+    """Energy delivered since local midnight, worked out from the total over every session."""
 
     def __init__(self, coordinator: AndersenEvCoordinator, device: KonnectDevice) -> None:
         """Initialize the sensor."""
         super().__init__(coordinator, device, "daily_energy")
         self._day: date | None = None
-        self._start_wh: float | None = None
+        self._start_kwh: float | None = None
 
     async def async_added_to_hass(self) -> None:
         """Restore the day's starting reading and reset the count at each local midnight."""
@@ -812,35 +799,44 @@ class AndersenEvDailyEnergySensor(AndersenEvRestEnergySensor, RestoreEntity):
             restored := DailyEnergyExtraStoredData.from_dict(extra.as_dict())
         ):
             self._day = restored.day
-            self._start_wh = restored.start_wh
+            self._start_kwh = restored.start_kwh
         self._roll_over()
         self.async_on_remove(async_track_time_change(self.hass, self._async_midnight, hour=0, minute=0, second=0))
 
     @property
     def extra_restore_state_data(self) -> DailyEnergyExtraStoredData:
         """Return the data needed to carry on the day's count after a restart."""
-        return DailyEnergyExtraStoredData(self._day, self._start_wh)
+        return DailyEnergyExtraStoredData(self._day, self._start_kwh)
+
+    @property
+    def available(self) -> bool:
+        """Return if the sensor is available."""
+        return super().available and self._start_kwh is not None
+
+    def _total_is_current(self) -> bool:
+        """Return whether the total is up to date: the last charge history fetch worked, or the live status is."""
+        history = self.coordinator.charge_histories.get(self._device.device_id)
+        return bool(history and history.last_fetch_ok) or self._device.subscription_connected
 
     def _roll_over(self) -> None:
-        """Start counting from the latest lifetime reading if the day has changed.
+        """Start counting from the latest total if the day has changed.
 
-        Energy delivered between the last poll and midnight counts towards the new day. If Home
-        Assistant was stopped over midnight, or the REST data was failing at midnight, counting
-        starts from the first fresh reading after that. A lifetime total that drops (Andersen can
-        recalculate it) also restarts the count.
+        If Home Assistant was stopped over midnight, or Andersen's cloud was down then, counting starts
+        from the first up-to-date total after that. A total that drops (Andersen can recalculate past
+        sessions) also restarts the count.
         """
         today = dt_util.now().date()
-        if not self.coordinator.rest_available(self._device.device_id):
-            # The cached reading may be hours old, so using it would count yesterday's energy today.
+        if not self._total_is_current():
+            # A total cached through an outage would count the outage's charging towards the new day.
             if self._day != today:
                 self._day = today
-                self._start_wh = None
+                self._start_kwh = None
             return
-        if (lifetime := _lifetime_energy_wh(self._device)) is None:
+        if (total := self._total()) is None:
             return
-        if self._day != today or self._start_wh is None or lifetime < self._start_wh:
+        if self._day != today or self._start_kwh is None or total < self._start_kwh:
             self._day = today
-            self._start_wh = lifetime
+            self._start_kwh = total
 
     @callback
     def _async_midnight(self, _now: datetime) -> None:
@@ -855,6 +851,6 @@ class AndersenEvDailyEnergySensor(AndersenEvRestEnergySensor, RestoreEntity):
     @property
     def native_value(self) -> float | None:
         """Return the energy delivered today in kWh."""
-        if (lifetime := _lifetime_energy_wh(self._device)) is None or self._start_wh is None:
+        if (total := self._total()) is None or self._start_kwh is None:
             return None
-        return _wh_to_kwh(lifetime - self._start_wh)
+        return round(total - self._start_kwh, 3)

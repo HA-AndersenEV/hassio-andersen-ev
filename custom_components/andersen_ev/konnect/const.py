@@ -194,6 +194,23 @@ query getDeviceCalculatedChargeLogs(
 }
 """
 
+# Newest first. A dateFrom inside a session returns only the part of it after dateFrom.
+GRAPHQL_DEVICE_CHARGE_HISTORY_QUERY = """
+query getDeviceChargeHistory($id: ID!, $limit: Int, $offset: Int, $dateFrom: Date) {
+  getDevice(id: $id) {
+    id
+    deviceCalculatedChargeLogs(limit: $limit, offset: $offset, minEnergy: 0, dateFrom: $dateFrom) {
+      uuid
+      startDateTime
+      chargeEnergyTotal
+      __typename
+    }
+    __typename
+  }
+}
+"""
+CHARGE_HISTORY_PAGE_SIZE = 100
+
 GRAPHQL_DEVICE_INFO_QUERY = """
 query getDevice($id: ID!) {
   getDevice(id: $id) {
