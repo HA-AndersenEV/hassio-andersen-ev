@@ -57,8 +57,8 @@ def _make_coordinator(devices=None, last_update_success=True):
     coordinator = MagicMock()
     coordinator.data = devices or []
     coordinator.last_update_success = last_update_success
-    coordinator.rest_available.return_value = True
     coordinator.async_request_refresh = AsyncMock()
+    coordinator.charge_histories = {}
     return coordinator
 
 
@@ -1279,15 +1279,16 @@ TODAY = date(2026, 11, 11)
 YESTERDAY = date(2026, 11, 10)
 
 
-def _make_rest_energy_device(lifetime_wh: object = None) -> MagicMock:
-    """Build a mock device whose REST info reports lifetime_wh, or nothing when None."""
+def _make_total_energy_sensor[T: AndersenEvLifetimeEnergySensor | AndersenEvDailyEnergySensor](
+    sensor_class: type[T], total: float | None = None, counted: float | None = None
+) -> tuple[T, MagicMock]:
+    """Build a sensor whose device has a charge history with these totals, or none when total is None."""
     device = _make_device()
-    device.last_rest_info = {} if lifetime_wh is None else {"lifetimeEnergyDelivered": lifetime_wh}
-    return device
-
-
-def _make_daily_sensor(device: MagicMock) -> AndersenEvDailyEnergySensor:
-    return AndersenEvDailyEnergySensor(_make_coordinator([device]), device)
+    coordinator = _make_coordinator([device])
+    history = MagicMock(total=total, counted=total if counted is None else counted)
+    if total is not None:
+        coordinator.charge_histories[device.device_id] = history
+    return sensor_class(coordinator, device), history
 
 
 @pytest.fixture
@@ -1308,7 +1309,7 @@ class TestLifetimeEnergySensor:
     """Tests for AndersenEvLifetimeEnergySensor."""
 
     def test_entity_description(self) -> None:
-        sensor = AndersenEvLifetimeEnergySensor(_make_coordinator(), _make_rest_energy_device())
+        sensor, _ = _make_total_energy_sensor(AndersenEvLifetimeEnergySensor)
 
         assert sensor.unique_id == "device_1_lifetime_energy"
         assert sensor.translation_key == "lifetime_energy"
@@ -1317,36 +1318,31 @@ class TestLifetimeEnergySensor:
         assert sensor.native_unit_of_measurement == UnitOfEnergy.KILO_WATT_HOUR
 
     @pytest.mark.parametrize(
-        ("lifetime_wh", "expected"),
+        ("total", "counted", "expected"),
         [
-            pytest.param(3015612.602, 3015.6, id="float_wh_to_kwh"),
-            pytest.param(1500, 1.5, id="int_wh_to_kwh"),
-            pytest.param(None, None, id="missing"),
-            pytest.param("3015612.602", None, id="not_a_number"),
-            pytest.param(True, None, id="bool"),
+            pytest.param(3245.6891234, None, 3245.689, id="every_session_to_the_wh"),
+            pytest.param(3245.689, 12.5, 12.5, id="from_the_configured_start"),
+            pytest.param(None, None, None, id="history_not_loaded"),
         ],
     )
-    def test_native_value(self, lifetime_wh: object, expected: float | None) -> None:
-        sensor = AndersenEvLifetimeEnergySensor(_make_coordinator(), _make_rest_energy_device(lifetime_wh))
+    def test_native_value(self, total: float | None, counted: float | None, expected: float | None) -> None:
+        """The sensor shows the counted energy to the nearest Wh."""
+        sensor, _ = _make_total_energy_sensor(AndersenEvLifetimeEnergySensor, total, counted)
 
         assert sensor.native_value == expected
 
     @pytest.mark.parametrize(
-        ("lifetime_wh", "last_update_success", "rest_available", "expected"),
+        ("total", "last_update_success", "expected"),
         [
-            pytest.param(1000.0, True, True, True, id="value_present"),
-            pytest.param(None, True, True, False, id="value_missing"),
-            pytest.param(1000.0, False, True, False, id="update_failed"),
-            pytest.param(1000.0, True, False, False, id="rest_failing"),
+            pytest.param(1.0, True, True, id="history_loaded"),
+            pytest.param(None, True, False, id="history_not_loaded"),
+            pytest.param(1.0, False, False, id="update_failed"),
         ],
     )
-    def test_available(
-        self, lifetime_wh: float | None, last_update_success: bool, rest_available: bool, expected: bool
-    ) -> None:
-        device = _make_rest_energy_device(lifetime_wh)
-        coordinator = _make_coordinator([device], last_update_success)
-        coordinator.rest_available.return_value = rest_available
-        sensor = AndersenEvLifetimeEnergySensor(coordinator, device)
+    def test_available(self, total: float | None, last_update_success: bool, expected: bool) -> None:
+        """The sensor is available once the charge history has loaded."""
+        sensor, _ = _make_total_energy_sensor(AndersenEvLifetimeEnergySensor, total)
+        sensor.coordinator.last_update_success = last_update_success
 
         assert sensor.available is expected
 
@@ -1356,7 +1352,7 @@ class TestDailyEnergySensor:
     """Tests for AndersenEvDailyEnergySensor."""
 
     def test_entity_description(self) -> None:
-        sensor = _make_daily_sensor(_make_rest_energy_device())
+        sensor, _ = _make_total_energy_sensor(AndersenEvDailyEnergySensor)
 
         assert sensor.unique_id == "device_1_daily_energy"
         assert sensor.translation_key == "daily_energy"
@@ -1364,31 +1360,40 @@ class TestDailyEnergySensor:
         assert sensor.state_class == SensorStateClass.TOTAL_INCREASING
         assert sensor.native_unit_of_measurement == UnitOfEnergy.KILO_WATT_HOUR
 
-    def test_unknown_until_first_reading(self) -> None:
-        device = _make_rest_energy_device()
-        sensor = _make_daily_sensor(device)
+    def test_unknown_until_the_history_loads(self) -> None:
+        """Without a total there is nothing to count from."""
+        sensor, _ = _make_total_energy_sensor(AndersenEvDailyEnergySensor)
         sensor._handle_coordinator_update()
 
         assert sensor.native_value is None
         assert sensor.available is False
 
-    def test_counts_from_first_reading_of_the_day(self) -> None:
-        device = _make_rest_energy_device(3_000_000.0)
-        sensor = _make_daily_sensor(device)
+    def test_counts_from_first_total_of_the_day(self) -> None:
+        """The first total of the day is the starting point, and is what gets stored."""
+        sensor, history = _make_total_energy_sensor(AndersenEvDailyEnergySensor, 3000.0)
         sensor._handle_coordinator_update()
         assert sensor.native_value == 0.0
 
-        device.last_rest_info = {"lifetimeEnergyDelivered": 3_007_250.7}
+        history.total = 3007.2504
         sensor._handle_coordinator_update()
 
-        assert sensor.native_value == 7.3
-        assert sensor.extra_restore_state_data == DailyEnergyExtraStoredData(TODAY, 3_000_000.0)
+        assert sensor.native_value == 7.25
+        assert sensor.extra_restore_state_data == DailyEnergyExtraStoredData(TODAY, 3000.0)
+
+    def test_counts_every_session_whatever_the_lifetime_start(self) -> None:
+        """Daily Energy doesn't depend on when Lifetime Energy counts from."""
+        sensor, history = _make_total_energy_sensor(AndersenEvDailyEnergySensor, 3000.0, counted=0.0)
+        sensor._handle_coordinator_update()
+
+        history.total = 3002.0
+        sensor._handle_coordinator_update()
+
+        assert sensor.native_value == 2.0
 
     def test_resets_at_midnight(self, local_today: MagicMock, write_ha_state: MagicMock) -> None:
-        device = _make_rest_energy_device(3_000_000.0)
-        sensor = _make_daily_sensor(device)
+        sensor, history = _make_total_energy_sensor(AndersenEvDailyEnergySensor, 3000.0)
         sensor._handle_coordinator_update()
-        device.last_rest_info = {"lifetimeEnergyDelivered": 3_010_000.0}
+        history.total = 3010.0
         sensor._handle_coordinator_update()
         assert sensor.native_value == 10.0
 
@@ -1396,71 +1401,43 @@ class TestDailyEnergySensor:
         sensor._async_midnight(local_today.return_value)
 
         assert sensor.native_value == 0.0
-        assert sensor.extra_restore_state_data == DailyEnergyExtraStoredData(date(2026, 11, 12), 3_010_000.0)
+        assert sensor.extra_restore_state_data == DailyEnergyExtraStoredData(date(2026, 11, 12), 3010.0)
         write_ha_state.assert_called()
 
-    def test_poll_on_a_new_day_restarts_the_count(self, local_today: MagicMock) -> None:
-        """Covers a midnight missed because the REST data was unavailable then."""
-        device = _make_rest_energy_device(3_000_000.0)
-        sensor = _make_daily_sensor(device)
+    def test_update_on_a_new_day_restarts_the_count(self, local_today: MagicMock) -> None:
+        """Covers a midnight missed while Home Assistant was stopped."""
+        sensor, history = _make_total_energy_sensor(AndersenEvDailyEnergySensor, 3000.0)
         sensor._handle_coordinator_update()
 
         local_today.return_value = datetime(2026, 11, 12, 0, 1, tzinfo=UTC)
-        device.last_rest_info = {"lifetimeEnergyDelivered": 3_010_000.0}
+        history.total = 3010.0
         sensor._handle_coordinator_update()
 
         assert sensor.native_value == 0.0
 
-    def test_stale_reading_at_midnight_waits_for_a_fresh_poll(self, local_today: MagicMock) -> None:
-        """A reading cached from before midnight must not become the new day's starting point."""
-        device = _make_rest_energy_device(3_000_000.0)
-        coordinator = _make_coordinator([device])
-        sensor = AndersenEvDailyEnergySensor(coordinator, device)
-        sensor._handle_coordinator_update()
-        device.last_rest_info = {"lifetimeEnergyDelivered": 3_005_000.0}
-        sensor._handle_coordinator_update()
-        coordinator.rest_available.return_value = False
-
-        local_today.return_value = datetime(2026, 11, 12, 0, 0, tzinfo=UTC)
-        sensor._async_midnight(local_today.return_value)
-
-        assert sensor.available is False
-        assert sensor.native_value is None
-        assert sensor.extra_restore_state_data == DailyEnergyExtraStoredData(date(2026, 11, 12), None)
-
-        coordinator.rest_available.return_value = True
-        device.last_rest_info = {"lifetimeEnergyDelivered": 3_020_000.0}
-        sensor._handle_coordinator_update()
-        assert sensor.native_value == 0.0
-
-        device.last_rest_info = {"lifetimeEnergyDelivered": 3_022_000.0}
-        sensor._handle_coordinator_update()
-        assert sensor.native_value == 2.0
-
-    def test_lifetime_drop_restarts_the_count(self) -> None:
-        """Andersen can recalculate the lifetime total, which may lower it."""
-        device = _make_rest_energy_device(3_000_000.0)
-        sensor = _make_daily_sensor(device)
+    def test_total_drop_restarts_the_count(self) -> None:
+        """Andersen can recalculate past sessions, which may lower the total."""
+        sensor, history = _make_total_energy_sensor(AndersenEvDailyEnergySensor, 3000.0)
         sensor._handle_coordinator_update()
 
-        device.last_rest_info = {"lifetimeEnergyDelivered": 2_900_000.0}
+        history.total = 2900.0
         sensor._handle_coordinator_update()
 
         assert sensor.native_value == 0.0
-        assert sensor.extra_restore_state_data == DailyEnergyExtraStoredData(TODAY, 2_900_000.0)
+        assert sensor.extra_restore_state_data == DailyEnergyExtraStoredData(TODAY, 2900.0)
 
     @pytest.mark.parametrize(
         ("restored", "expected"),
         [
-            pytest.param({"day": "2026-11-11", "start_wh": 3_000_000.0}, 5.0, id="same_day_continues"),
-            pytest.param({"day": "2026-11-10", "start_wh": 3_000_000.0}, 0.0, id="previous_day_restarts"),
+            pytest.param({"day": "2026-11-11", "start_kwh": 3000.0}, 5.0, id="same_day_continues"),
+            pytest.param({"day": "2026-11-10", "start_kwh": 3000.0}, 0.0, id="previous_day_restarts"),
+            pytest.param({"day": "2026-11-11", "start_wh": 3_000_000.0}, 0.0, id="wh_start_from_0_17_restarts"),
             pytest.param(None, 0.0, id="nothing_stored"),
         ],
     )
     async def test_restore_after_restart(self, restored: dict | None, expected: float) -> None:
-        device = _make_rest_energy_device(3_005_000.0)
-        sensor = _make_daily_sensor(device)
-        extra = None if restored is None else DailyEnergyExtraStoredData.from_dict(restored)
+        sensor, _ = _make_total_energy_sensor(AndersenEvDailyEnergySensor, 3005.0)
+        extra = None if restored is None else MagicMock(as_dict=MagicMock(return_value=restored))
 
         with (
             patch.object(CoordinatorEntity, "async_added_to_hass", AsyncMock()),
@@ -1486,8 +1463,9 @@ class TestDailyEnergyExtraStoredData:
         "stored",
         [
             pytest.param({}, id="empty"),
-            pytest.param({"day": "not a date", "start_wh": 1.0}, id="bad_day"),
-            pytest.param({"day": "2026-11-11", "start_wh": "x"}, id="bad_start"),
+            pytest.param({"day": "not a date", "start_kwh": 1.0}, id="bad_day"),
+            pytest.param({"day": "2026-11-11", "start_kwh": "x"}, id="bad_start"),
+            pytest.param({"day": "2026-11-11", "start_wh": 3_000_000.0}, id="wh_start_from_0_17"),
         ],
     )
     def test_from_dict_rejects_unreadable_data(self, stored: dict) -> None:

@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -17,7 +17,9 @@ from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .charge_history import ChargeHistory, parse_time
 from .const import (
+    CONF_LIFETIME_ENERGY_FROM,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     LIVE_STATUS_SETUP_TIMEOUT,
@@ -139,7 +141,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: AndersenEvConfigEntry) 
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
 
-class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):
+class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pylint: disable=too-many-instance-attributes
     """Data update coordinator for Andersen EV."""
 
     config_entry: AndersenEvConfigEntry
@@ -160,6 +162,12 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):
         self._subscription_failing: set[str] = set()
         self._live_status_received: dict[str, asyncio.Event] = {}
         self._live_timeout_unsubs: dict[str, CALLBACK_TYPE] = {}
+        self.charge_histories: dict[str, ChargeHistory] = {}
+
+    @property
+    def lifetime_energy_from(self) -> datetime | None:
+        """Return when Lifetime Energy counts from, or None to count every session."""
+        return parse_time(self.config_entry.options.get(CONF_LIFETIME_ENERGY_FROM))
 
     async def _async_update_data(self) -> list[KonnectDevice]:
         """Fetch data from API endpoint."""
@@ -222,6 +230,7 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):
                 await device.get_last_charge()
             except Exception as err:  # noqa: BLE001
                 _LOGGER.warning("Failed to fetch last charge for %s: %s", device.friendly_name, err)
+            await self._update_charge_history(device)
 
         self.async_start_subscriptions()
         return self.devices
@@ -248,6 +257,7 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):
             unsub()
         self._subscription_failing.discard(device_id)
         self._live_status_received.pop(device_id, None)
+        self.charge_histories.pop(device_id, None)
 
     async def async_stop_subscriptions(self) -> None:
         """Cancel every subscription loop and wait for them to finish."""
@@ -331,6 +341,8 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):
         if not changes:
             return
         device.update_solar_status_from_device_status(device.live_status)
+        if history := self.charge_histories.get(device.device_id):
+            history.recalculate(device.live_status, self.lifetime_energy_from)
         if not changes.keys().isdisjoint(DEVICE_INFO_FIELDS):
             self._update_device_registry_entry(device)
         self.async_update_listeners()
@@ -391,9 +403,17 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):
             self.hass, LIVE_STATUS_TIMEOUT.total_seconds(), _timed_out
         )
 
-    def rest_available(self, device_id: str) -> bool:
-        """Return False while the device's REST data is failing to refresh, so its cached copy is stale."""
-        return device_id not in self._rest_failing
+    async def _update_charge_history(self, device: KonnectDevice) -> None:
+        """Fetch the device's charge sessions since the newest one known, and work out its energy totals."""
+        history = self.charge_histories.setdefault(device.device_id, ChargeHistory())
+        try:
+            logs = await device.get_charge_history(history.date_from)
+        except Exception as err:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+            _LOGGER.warning("Failed to fetch the charge history for %s: %s", device.friendly_name, err)
+            logs = None
+        if logs is not None:
+            history.merge(logs)
+        history.recalculate(device.live_status, self.lifetime_energy_from)
 
     async def _update_user_device(self, device: KonnectDevice) -> None:
         """Refresh the device's REST data, keeping the cached copy if the call fails."""

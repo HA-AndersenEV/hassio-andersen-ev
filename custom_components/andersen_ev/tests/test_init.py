@@ -1,6 +1,7 @@
 """Tests for the Andersen EV integration setup, coordinator, and services."""
 
 import logging
+from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -19,8 +20,10 @@ from andersen_ev import (
     async_setup_entry,
     async_unload_entry,
 )
+from andersen_ev.charge_history import HISTORY_START
 from andersen_ev.const import (
     ATTR_DEVICE_ID,
+    CONF_LIFETIME_ENERGY_FROM,
     DOMAIN,
     LIVE_STATUS_SETUP_TIMEOUT,
     SERVICE_DISABLE_ALL_SCHEDULES,
@@ -41,10 +44,17 @@ def _make_coordinator(client=None, hass=None):
     coordinator._subscription_failing = set()
     coordinator._live_status_received = {}
     coordinator._live_timeout_unsubs = {}
+    coordinator.charge_histories = {}
     coordinator.hass = hass if hass is not None else MagicMock()
     coordinator.config_entry = MagicMock(entry_id="test_entry_id")
     setattr(coordinator, "async_start_subscriptions", MagicMock())
     return coordinator
+
+
+CHARGE_LOGS = [
+    {"uuid": "log_2", "startDateTime": "2026-11-19T08:55:51.000Z", "chargeEnergyTotal": 1.5},
+    {"uuid": "log_1", "startDateTime": "2026-11-19T02:04:22.000Z", "chargeEnergyTotal": 6.5},
+]
 
 
 def _make_device(device_id="device_1", friendly_name="Device", user_lock=False):
@@ -60,6 +70,8 @@ def _make_device(device_id="device_1", friendly_name="Device", user_lock=False):
     device.disable_all_schedules = AsyncMock()
     device.reset_rcm = AsyncMock()
     device.get_device_info = AsyncMock(return_value={"info": "data"})
+    device.get_charge_history = AsyncMock(return_value=CHARGE_LOGS)
+    device.live_status = {}
     return device
 
 
@@ -276,7 +288,7 @@ class TestAsyncUpdateData:
         device.get_last_charge.assert_awaited()
         warnings = [r for r in caplog.records if "Failed to fetch REST device data" in r.getMessage()]
         assert len(warnings) == 1
-        assert coordinator.rest_available(device.device_id) is False
+        assert device.device_id in coordinator._rest_failing
 
     @pytest.mark.asyncio
     async def test_rest_recovery_clears_failure(self, caplog: pytest.LogCaptureFixture) -> None:
@@ -290,8 +302,89 @@ class TestAsyncUpdateData:
         with caplog.at_level(logging.INFO):
             await coordinator._async_update_data()
 
-        assert coordinator.rest_available(device.device_id) is True
+        assert device.device_id not in coordinator._rest_failing
         assert "REST device data for Device is available again" in caplog.text
+
+
+class TestChargeHistoryPolling:
+    """Tests for the charge history fetched by each poll."""
+
+    async def _poll(self, device: MagicMock) -> AndersenEvCoordinator:
+        client = MagicMock()
+        client.getDevices = AsyncMock(return_value=[device])
+        coordinator = _make_coordinator(client)
+        coordinator.config_entry.options = {}
+        await coordinator._async_update_data()
+        return coordinator
+
+    async def test_first_poll_loads_every_session_then_only_newer_ones(self) -> None:
+        """Later polls fetch from the newest session rather than reloading everything."""
+        device = _make_device()
+        coordinator = await self._poll(device)
+
+        history = coordinator.charge_histories["device_1"]
+        assert history.total == 8.0
+        device.get_charge_history.assert_awaited_once_with(HISTORY_START)
+
+        device.get_charge_history.return_value = [CHARGE_LOGS[0]]
+        await coordinator._async_update_data()
+
+        device.get_charge_history.assert_awaited_with("2026-11-19T08:55:51.000Z")
+        assert history.total == 8.0
+
+    async def test_failed_fetch_is_retried_from_the_start(self) -> None:
+        """A failed first load leaves the totals unknown until a later poll loads everything."""
+        device = _make_device()
+        device.get_charge_history.return_value = None
+        coordinator = await self._poll(device)
+
+        assert coordinator.charge_histories["device_1"].total is None
+
+        device.get_charge_history.return_value = CHARGE_LOGS
+        await coordinator._async_update_data()
+
+        assert device.get_charge_history.await_args_list[-1].args == (HISTORY_START,)
+        assert coordinator.charge_histories["device_1"].total == 8.0
+
+    async def test_unexpected_error_is_not_fatal(self, caplog: pytest.LogCaptureFixture) -> None:
+        """An unexpected error fetching the history doesn't fail the whole poll."""
+        device = _make_device()
+        device.get_charge_history.side_effect = RuntimeError("boom")
+
+        coordinator = await self._poll(device)
+
+        assert coordinator.charge_histories["device_1"].total is None
+        assert "Failed to fetch the charge history for Device: boom" in caplog.text
+
+    async def test_counts_from_the_configured_start(self) -> None:
+        """The poll applies the start saved in the options."""
+        device = _make_device()
+        client = MagicMock()
+        client.getDevices = AsyncMock(return_value=[device])
+        coordinator = _make_coordinator(client)
+        coordinator.config_entry.options = {CONF_LIFETIME_ENERGY_FROM: "2026-11-19T03:00:00+00:00"}
+
+        await coordinator._async_update_data()
+
+        assert coordinator.charge_histories["device_1"].counted == 1.5
+
+    @pytest.mark.parametrize(
+        ("options", "expected"),
+        [
+            pytest.param({}, None, id="every_session"),
+            pytest.param(
+                {CONF_LIFETIME_ENERGY_FROM: "2026-11-19T03:00:00+00:00"},
+                datetime(2026, 11, 19, 3, 0, tzinfo=UTC),
+                id="configured_start",
+            ),
+        ],
+    )
+    def test_lifetime_energy_from(self, options: dict, expected: datetime | None) -> None:
+        """The saved start is parsed from the options."""
+        coordinator = _make_coordinator()
+        coordinator.config_entry.options = options
+
+        assert coordinator.lifetime_energy_from == expected
 
 
 class TestMakeStaleDeviceListener:

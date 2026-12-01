@@ -647,3 +647,63 @@ class TestDeviceGraphQLCalls:
 
         result = await mock_device.get_device_info()
         assert result is None
+
+
+def _charge_history_page(count: int) -> dict:
+    """Build a charge history response with count logs."""
+    return {
+        "getDevice": {
+            "deviceCalculatedChargeLogs": [
+                {"uuid": f"log_{i}", "startDateTime": "2026-11-19T02:04:22.000Z", "chargeEnergyTotal": 1.0}
+                for i in range(count)
+            ]
+        }
+    }
+
+
+class TestGetChargeHistory:
+    """Tests for KonnectDevice.get_charge_history()."""
+
+    @pytest.mark.asyncio
+    async def test_pages_until_a_short_page(self, mock_device: KonnectDevice) -> None:
+        """Every page is fetched, so the whole history is returned."""
+        query = AsyncMock(side_effect=[_charge_history_page(100), _charge_history_page(3)])
+        with patch.object(mock_device.graphql_client, "execute_query", query):
+            logs = await mock_device.get_charge_history("2000-01-01T00:00:00Z")
+
+        assert logs is not None
+        assert len(logs) == 103
+        calls = query.call_args_list
+        assert [call.kwargs["variables"]["offset"] for call in calls] == [0, 100]
+        assert calls[0].kwargs["operation_name"] == "getDeviceChargeHistory"
+        assert calls[0].kwargs["variables"] == {
+            "id": "test_device_123",
+            "limit": 100,
+            "offset": 0,
+            "dateFrom": "2000-01-01T00:00:00Z",
+        }
+
+    @pytest.mark.asyncio
+    async def test_empty_history(self, mock_device: KonnectDevice) -> None:
+        """A charger with no sessions returns an empty list rather than None."""
+        query = AsyncMock(return_value=_charge_history_page(0))
+        with patch.object(mock_device.graphql_client, "execute_query", query):
+            assert await mock_device.get_charge_history("2000-01-01T00:00:00Z") == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "second_page",
+        [
+            pytest.param(None, id="request_failed"),
+            pytest.param({"getDevice": None}, id="no_device"),
+            pytest.param({"getDevice": {"deviceCalculatedChargeLogs": None}}, id="no_logs"),
+        ],
+    )
+    async def test_any_failed_page_returns_none(
+        self, mock_device: KonnectDevice, second_page: dict | None, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Part of the history would undercount, so nothing is returned."""
+        query = AsyncMock(side_effect=[_charge_history_page(100), second_page])
+        with patch.object(mock_device.graphql_client, "execute_query", query):
+            assert await mock_device.get_charge_history("2000-01-01T00:00:00Z") is None
+        assert "Failed to fetch the charge history for Test Device" in caplog.text

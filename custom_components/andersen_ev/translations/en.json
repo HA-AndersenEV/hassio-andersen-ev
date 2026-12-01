@@ -6,7 +6,13 @@
         "description": "Set up your Andersen EV charger to integrate with Home Assistant.",
         "data": {
           "email": "Email",
-          "password": "Password"
+          "password": "Password",
+          "lifetime_energy_start": "Count Lifetime Energy from",
+          "lifetime_energy_date": "Date"
+        },
+        "data_description": {
+          "lifetime_energy_start": "Charger installation counts every session the charger has recorded. Now starts from 0. A specific date counts sessions that started on or after that date, for example the day you moved in. You can change this later in the integration's options.",
+          "lifetime_energy_date": "Only used with A specific date."
         }
       },
       "reauth_confirm": {
@@ -27,12 +33,43 @@
     "error": {
       "cannot_connect": "Failed to connect, please try again",
       "invalid_auth": "Invalid authentication credentials",
-      "unknown": "Unexpected error"
+      "unknown": "Unexpected error",
+      "date_required": "Choose a date",
+      "date_in_future": "The date can't be in the future"
     },
     "abort": {
       "already_configured": "This account is already configured",
       "reauth_successful": "Re-authentication successful",
       "reconfigure_successful": "Reconfiguration successful"
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Lifetime Energy",
+        "description": "Choose which charge sessions the Lifetime Energy sensor counts. Moving the start later lowers the sensor, which the Energy dashboard treats as a meter reset. Moving it earlier raises the sensor, and the Energy dashboard records the increase as energy used in the hour you change it.",
+        "data": {
+          "lifetime_energy_start": "Count Lifetime Energy from",
+          "lifetime_energy_date": "Date"
+        },
+        "data_description": {
+          "lifetime_energy_start": "Charger installation counts every session the charger has recorded. Now starts from 0, and choosing it again later starts from 0 again. A specific date counts sessions that started on or after that date, for example the day you moved in. A session already running at the start counts as before it.",
+          "lifetime_energy_date": "Only used with A specific date."
+        }
+      }
+    },
+    "error": {
+      "date_required": "Choose a date",
+      "date_in_future": "The date can't be in the future"
+    }
+  },
+  "selector": {
+    "lifetime_energy_start": {
+      "options": {
+        "all_history": "Charger installation",
+        "now": "Now",
+        "date": "A specific date"
+      }
     }
   },
   "entity": {

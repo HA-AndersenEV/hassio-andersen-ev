@@ -258,7 +258,33 @@ the settings reliably otherwise:
 
 Unlike the app, the integration doesn't limit grid source power to 0.2 kW steps.
 
+## Lifetime Energy
+
+The **Lifetime Energy** sensor adds up the energy from every charge session Andersen has
+recorded for the charger, and adds the running session's energy as it charges, so it suits the
+Energy dashboard. **Daily Energy** is the energy delivered since local midnight.
+
+You choose which sessions Lifetime Energy counts when you add the integration, and can change it
+later in **Settings > Devices & Services > Andersen EV > Configure**:
+
+* **Charger installation** (the default) counts every session the charger has recorded.
+* **Now** starts from 0. Choosing it again later starts from 0 again.
+* **A specific date** counts sessions that started on or after that date, for example the day you
+  moved in.
+
+A session that is already running at the start counts as before it. Moving the start later lowers
+the sensor, which the Energy dashboard treats as a meter reset. Moving it earlier raises the
+sensor, and the Energy dashboard records the increase as energy used in the hour you change it.
+Daily Energy always counts every session, whatever the start.
+
 ## Upgrading
+
+### Lifetime Energy now counts every charge session
+
+Lifetime Energy used to read a total from Andersen that only changed when Andersen recalculated
+it, so it could be weeks out of date. It now adds up the charge sessions themselves. When you
+upgrade, its value jumps up to the full total once, and the Energy dashboard records the jump as
+energy used in that hour. To start from 0 instead, choose **Now** in the integration's options.
 
 ### Government schedule switches merged
 

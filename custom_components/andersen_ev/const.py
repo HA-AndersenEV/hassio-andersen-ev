@@ -7,6 +7,14 @@ DOMAIN = "andersen_ev"
 # Configuration
 CONF_EMAIL = "email"
 CONF_PASSWORD = "password"
+# Option: when Lifetime Energy counts from, as an ISO timestamp; absent counts every session.
+CONF_LIFETIME_ENERGY_FROM = "lifetime_energy_from"
+# Form fields that set CONF_LIFETIME_ENERGY_FROM.
+CONF_LIFETIME_ENERGY_START = "lifetime_energy_start"
+CONF_LIFETIME_ENERGY_DATE = "lifetime_energy_date"
+LIFETIME_ENERGY_START_ALL = "all_history"
+LIFETIME_ENERGY_START_NOW = "now"
+LIFETIME_ENERGY_START_DATE = "date"
 
 # Defaults
 DEFAULT_SCAN_INTERVAL = 60  # seconds

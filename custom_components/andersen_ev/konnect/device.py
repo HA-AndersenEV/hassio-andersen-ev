@@ -499,6 +499,28 @@ class KonnectDevice:
         }
         return self._last_charge
 
+    async def get_charge_history(self, date_from: str) -> list[dict[str, Any]] | None:
+        """Return every charge log from date_from on, newest first, or None if any page fails."""
+        logs: list[dict[str, Any]] = []
+        while True:
+            result = await self.graphql_client.execute_query(
+                operation_name="getDeviceChargeHistory",
+                query=const.GRAPHQL_DEVICE_CHARGE_HISTORY_QUERY,
+                variables={
+                    "id": self.device_id,
+                    "limit": const.CHARGE_HISTORY_PAGE_SIZE,
+                    "offset": len(logs),
+                    "dateFrom": date_from,
+                },
+            )
+            page = ((result or {}).get("getDevice") or {}).get("deviceCalculatedChargeLogs")
+            if not isinstance(page, list):
+                _LOGGER.warning("Failed to fetch the charge history for %s", self.friendly_name)
+                return None
+            logs.extend(page)
+            if len(page) < const.CHARGE_HISTORY_PAGE_SIZE:
+                return logs
+
     async def get_solar(self) -> dict | None:
         """Get the current solar charging settings from the device.
 
