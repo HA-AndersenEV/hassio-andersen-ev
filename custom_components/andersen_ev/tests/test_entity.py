@@ -4,6 +4,7 @@ from datetime import timedelta
 from unittest.mock import MagicMock
 
 import pytest
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.util import dt as dt_util
 
 from andersen_ev.entity import AndersenEvDeviceInfoMixin, live_status_available
@@ -14,7 +15,7 @@ class _StubEntity(AndersenEvDeviceInfoMixin):
 
     def __init__(self, device) -> None:
         self._device = device
-        self._attr_device_info = {"serial_number": "test_device_123"}
+        self._attr_device_info = DeviceInfo(serial_number="test_device_123")
 
 
 def _make_device(live_status=None):

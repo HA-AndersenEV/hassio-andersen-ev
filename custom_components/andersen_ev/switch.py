@@ -329,12 +329,12 @@ class AndersenEvSolarSwitch(CoordinatorEntity[AndersenEvCoordinator], SwitchEnti
         self._setting_name = name_suffix
         self._attr_translation_key = translation_key
         self._attr_unique_id = f"{device.device_id}_solar_{solar_field}"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, device.device_id)},
-            "name": device.friendly_name,
-            "manufacturer": "Andersen EV",
-            "model": "A2",
-        }
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, device.device_id)},
+            name=device.friendly_name,
+            manufacturer="Andersen EV",
+            model="A2",
+        )
         self._attr_icon = "mdi:solar-power"
 
     @property
