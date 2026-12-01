@@ -1284,8 +1284,9 @@ def _make_total_energy_sensor[T: AndersenEvLifetimeEnergySensor | AndersenEvDail
 ) -> tuple[T, MagicMock]:
     """Build a sensor whose device has a charge history with these totals, or none when total is None."""
     device = _make_device()
+    device.subscription_connected = False
     coordinator = _make_coordinator([device])
-    history = MagicMock(total=total, counted=total if counted is None else counted)
+    history = MagicMock(total=total, counted=total if counted is None else counted, last_fetch_ok=True)
     if total is not None:
         coordinator.charge_histories[device.device_id] = history
     return sensor_class(coordinator, device), history
@@ -1414,6 +1415,50 @@ class TestDailyEnergySensor:
         sensor._handle_coordinator_update()
 
         assert sensor.native_value == 0.0
+
+    def test_outage_over_midnight_waits_for_an_up_to_date_total(self, local_today: MagicMock) -> None:
+        """A total cached through a cloud outage must not become the new day's starting point."""
+        sensor, history = _make_total_energy_sensor(AndersenEvDailyEnergySensor, 3000.0)
+        sensor._handle_coordinator_update()
+        history.last_fetch_ok = False
+
+        local_today.return_value = datetime(2026, 11, 12, 0, 0, tzinfo=UTC)
+        sensor._async_midnight(local_today.return_value)
+
+        assert sensor.available is False
+        assert sensor.native_value is None
+        assert sensor.extra_restore_state_data == DailyEnergyExtraStoredData(date(2026, 11, 12), None)
+
+        history.last_fetch_ok = True
+        history.total = 3020.0
+        sensor._handle_coordinator_update()
+        assert sensor.native_value == 0.0
+
+        history.total = 3022.0
+        sensor._handle_coordinator_update()
+        assert sensor.native_value == 2.0
+
+    @pytest.mark.parametrize(
+        ("last_fetch_ok", "subscription_connected"),
+        [
+            pytest.param(True, False, id="charge_history_fetched"),
+            pytest.param(False, True, id="live_status_connected"),
+        ],
+    )
+    def test_either_source_up_to_date_resets_at_midnight(
+        self, local_today: MagicMock, last_fetch_ok: bool, subscription_connected: bool
+    ) -> None:
+        """Only an outage of both sources holds back the new day's starting point."""
+        sensor, history = _make_total_energy_sensor(AndersenEvDailyEnergySensor, 3000.0)
+        sensor._handle_coordinator_update()
+        history.last_fetch_ok = last_fetch_ok
+        sensor._device.subscription_connected = subscription_connected
+
+        local_today.return_value = datetime(2026, 11, 12, 0, 0, tzinfo=UTC)
+        sensor._async_midnight(local_today.return_value)
+
+        assert sensor.native_value == 0.0
+        assert sensor.extra_restore_state_data == DailyEnergyExtraStoredData(date(2026, 11, 12), 3000.0)
 
     def test_total_drop_restarts_the_count(self) -> None:
         """Andersen can recalculate past sessions, which may lower the total."""

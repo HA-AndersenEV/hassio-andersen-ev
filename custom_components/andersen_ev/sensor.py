@@ -808,13 +808,30 @@ class AndersenEvDailyEnergySensor(AndersenEvTotalEnergySensor, RestoreEntity):
         """Return the data needed to carry on the day's count after a restart."""
         return DailyEnergyExtraStoredData(self._day, self._start_kwh)
 
+    @property
+    def available(self) -> bool:
+        """Return if the sensor is available."""
+        return super().available and self._start_kwh is not None
+
+    def _total_is_current(self) -> bool:
+        """Return whether the total is up to date: the last charge history fetch worked, or the live status is."""
+        history = self.coordinator.charge_histories.get(self._device.device_id)
+        return bool(history and history.last_fetch_ok) or self._device.subscription_connected
+
     def _roll_over(self) -> None:
         """Start counting from the latest total if the day has changed.
 
-        If Home Assistant was stopped over midnight, counting starts from the first total after it
-        starts. A total that drops (Andersen can recalculate past sessions) also restarts the count.
+        If Home Assistant was stopped over midnight, or Andersen's cloud was down then, counting starts
+        from the first up-to-date total after that. A total that drops (Andersen can recalculate past
+        sessions) also restarts the count.
         """
         today = dt_util.now().date()
+        if not self._total_is_current():
+            # A total cached through an outage would count the outage's charging towards the new day.
+            if self._day != today:
+                self._day = today
+                self._start_kwh = None
+            return
         if (total := self._total()) is None:
             return
         if self._day != today or self._start_kwh is None or total < self._start_kwh:

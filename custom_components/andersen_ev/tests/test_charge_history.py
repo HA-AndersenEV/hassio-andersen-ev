@@ -69,9 +69,31 @@ class TestChargeHistory:
         assert history.date_from == HISTORY_START
         assert history.total == 0.0
 
-    def test_next_fetch_starts_at_the_newest_session(self) -> None:
-        """The newest session's own start is reused exactly, so the API returns it whole."""
-        assert _history().date_from == "2026-11-19T08:55:51.000Z"
+    @pytest.mark.parametrize(
+        ("logs", "expected"),
+        [
+            pytest.param(LOGS[:1], "2026-11-19T08:55:51.000Z", id="one_session"),
+            pytest.param(LOGS, "2026-11-19T02:04:22.000Z", id="sessions_within_a_day_of_the_newest"),
+            pytest.param(
+                [*LOGS, {"uuid": "old", "startDateTime": "2026-11-18T02:04:00.000Z", "chargeEnergyTotal": 9.0}],
+                "2026-11-19T02:04:22.000Z",
+                id="older_sessions_left_out",
+            ),
+        ],
+    )
+    def test_next_fetch_starts_at_the_earliest_recent_session(self, logs: list[dict[str, Any]], expected: str) -> None:
+        """Recent sessions are fetched again from one's exact start, so the API returns them whole."""
+        assert _history(logs).date_from == expected
+
+    def test_log_finished_after_the_next_sessions_is_picked_up(self) -> None:
+        """Back-to-back sessions: the earlier one's final log can arrive after the later one's first log."""
+        history = _history([{**LOGS[1], "chargeEnergyTotal": 3.0}])
+        history.merge([LOGS[0]])
+
+        assert history.date_from == LOGS[1]["startDateTime"]
+        history.merge(LOGS)
+        history.recalculate({}, None)
+        assert history.total == 8.0
 
     def test_refetched_session_replaces_its_earlier_energy(self) -> None:
         """A session fetched again, such as one still running, is updated rather than counted twice."""
@@ -157,6 +179,21 @@ class TestChargeHistory:
 
         history.merge([{"uuid": "dev_10", "startDateTime": "2026-11-19T10:00:05Z", "chargeEnergyTotal": 2.0}])
         history.recalculate(_live("2026-11-19T11:00:00Z", 0.5), None)
+        assert history.total == 10.5
+
+    def test_counted_never_drops(self) -> None:
+        """A session running at the start, whose log arrives after the next session begins, is never counted."""
+        history = _history()
+        count_from = datetime(2026, 11, 19, 9, 0, tzinfo=UTC)
+        history.recalculate(_live("2026-11-19T08:59:00Z", 2.0), count_from)
+        assert history.counted == 0.0
+
+        history.recalculate(_live("2026-11-19T10:00:00Z", 0.5), count_from)
+        assert history.counted == 0.5
+
+        history.merge([{"uuid": "dev_0859", "startDateTime": "2026-11-19T08:59:05Z", "chargeEnergyTotal": 2.0}])
+        history.recalculate(_live("2026-11-19T10:00:00Z", 0.5), count_from)
+        assert history.counted == 0.5
         assert history.total == 10.5
 
     @pytest.mark.parametrize(

@@ -413,6 +413,7 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
             logs = None
         if logs is not None:
             history.merge(logs)
+        history.last_fetch_ok = logs is not None
         history.recalculate(device.live_status, self.lifetime_energy_from)
 
     async def _update_user_device(self, device: KonnectDevice) -> None:

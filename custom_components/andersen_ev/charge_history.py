@@ -10,6 +10,8 @@ from homeassistant.util import dt as dt_util
 HISTORY_START = "2000-01-01T00:00:00Z"
 # The live session's start can be a few seconds off its charge log's.
 LIVE_SESSION_MATCH = timedelta(minutes=2)
+# Sessions often start seconds apart, so one's log can be added or finished after the next one's.
+REFETCH_WINDOW = timedelta(days=1)
 
 
 def parse_time(value: Any) -> datetime | None:
@@ -34,6 +36,8 @@ class ChargeSession:
 
     start: datetime
     energy: float
+    # The start as the API gave it, for fetching from exactly this session.
+    raw_start: str = ""
 
 
 class ChargeHistory:
@@ -42,18 +46,25 @@ class ChargeHistory:
     def __init__(self) -> None:
         """Initialize an empty history."""
         self._sessions: dict[str, ChargeSession] = {}
-        self._newest: tuple[datetime, str] | None = None
         self.loaded = False
-        # Energy over every session, kWh. Never goes down, so a session briefly missing between its live
-        # status and its charge log doesn't show as a drop.
+        # Whether the last fetch succeeded, so the totals include sessions up to now.
+        self.last_fetch_ok = False
+        # Energy over every session, and over the sessions started from the count-from time on, kWh. Neither goes
+        # down, so a session briefly missing between its live status and its charge log doesn't show as a drop.
         self.total: float | None = None
-        # Energy over the sessions started from the count-from time on, kWh.
         self.counted: float | None = None
 
     @property
     def date_from(self) -> str:
-        """Return where the next fetch starts: the newest session's exact start, so it isn't cut short."""
-        return self._newest[1] if self._newest else HISTORY_START
+        """Return where the next fetch starts: the earliest session started within a day of the newest.
+
+        A session's exact start is used, since a dateFrom inside a session returns only part of it.
+        """
+        if not self._sessions:
+            return HISTORY_START
+        newest = max(session.start for session in self._sessions.values())
+        recent = [session for session in self._sessions.values() if session.start >= newest - REFETCH_WINDOW]
+        return min(recent, key=lambda session: session.start).raw_start
 
     def merge(self, logs: list[dict[str, Any]]) -> None:
         """Add or update sessions from a charge history fetch."""
@@ -61,9 +72,7 @@ class ChargeHistory:
             uuid, raw_start = log.get("uuid"), log.get("startDateTime")
             if not uuid or not isinstance(raw_start, str) or (start := parse_time(raw_start)) is None:
                 continue
-            self._sessions[uuid] = ChargeSession(start, _energy(log.get("chargeEnergyTotal")) or 0.0)
-            if self._newest is None or start > self._newest[0]:
-                self._newest = (start, raw_start)
+            self._sessions[uuid] = ChargeSession(start, _energy(log.get("chargeEnergyTotal")) or 0.0, raw_start)
         self.loaded = True
 
     def recalculate(self, live_status: dict[str, Any], count_from: datetime | None) -> None:
@@ -80,6 +89,6 @@ class ChargeHistory:
             else:
                 sessions.append(ChargeSession(live_start, live_energy))
         total = sum(session.energy for session in sessions)
-        before = sum(session.energy for session in sessions if count_from and session.start < count_from)
+        counted = sum(session.energy for session in sessions if count_from is None or session.start >= count_from)
         self.total = total if self.total is None else max(self.total, total)
-        self.counted = max(self.total - before, 0.0)
+        self.counted = counted if self.counted is None else max(self.counted, counted)

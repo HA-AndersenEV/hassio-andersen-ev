@@ -317,19 +317,19 @@ class TestChargeHistoryPolling:
         await coordinator._async_update_data()
         return coordinator
 
-    async def test_first_poll_loads_every_session_then_only_newer_ones(self) -> None:
-        """Later polls fetch from the newest session rather than reloading everything."""
+    async def test_first_poll_loads_every_session_then_only_recent_ones(self) -> None:
+        """Later polls fetch only the last day's sessions rather than reloading everything."""
         device = _make_device()
         coordinator = await self._poll(device)
 
         history = coordinator.charge_histories["device_1"]
         assert history.total == 8.0
+        assert history.last_fetch_ok is True
         device.get_charge_history.assert_awaited_once_with(HISTORY_START)
 
-        device.get_charge_history.return_value = [CHARGE_LOGS[0]]
         await coordinator._async_update_data()
 
-        device.get_charge_history.assert_awaited_with("2026-11-19T08:55:51.000Z")
+        device.get_charge_history.assert_awaited_with("2026-11-19T02:04:22.000Z")
         assert history.total == 8.0
 
     async def test_failed_fetch_is_retried_from_the_start(self) -> None:
@@ -339,6 +339,7 @@ class TestChargeHistoryPolling:
         coordinator = await self._poll(device)
 
         assert coordinator.charge_histories["device_1"].total is None
+        assert coordinator.charge_histories["device_1"].last_fetch_ok is False
 
         device.get_charge_history.return_value = CHARGE_LOGS
         await coordinator._async_update_data()

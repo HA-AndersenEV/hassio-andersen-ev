@@ -30,7 +30,7 @@ session's energy from it to the polled charge history.
 |---|---|
 | Charge history (GraphQL `getDeviceCalculatedChargeLogs`) | The last-session energy and cost sensors: Total, Grid, Solar and Surplus Energy, and Total, Grid, Solar and Surplus Cost |
 | Charger list (REST `getDevices`) | Finding chargers added to or removed from the account |
-| Full charge history (GraphQL `getDeviceCalculatedChargeLogs`, every session) | The Lifetime Energy and Daily Energy sensors. All of it is fetched once after Home Assistant starts, then only sessions from the newest one on |
+| Full charge history (GraphQL `getDeviceCalculatedChargeLogs`, every session) | The Lifetime Energy and Daily Energy sensors. All of it is fetched once after Home Assistant starts, then only the last day's sessions |
 | Device settings (REST `getDevice`) | Part of the Charge status sensor |
 
 The schedule names and the cost currency are read once at startup.
