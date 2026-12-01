@@ -84,12 +84,12 @@ class AndersenEvGridSourcePowerNumber(CoordinatorEntity[AndersenEvCoordinator], 
         super().__init__(coordinator)
         self._device = device
         self._attr_unique_id = f"{device.device_id}_grid_source_power"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, device.device_id)},
-            "name": device.friendly_name,
-            "manufacturer": "Andersen EV",
-            "model": "A2",
-        }
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, device.device_id)},
+            name=device.friendly_name,
+            manufacturer="Andersen EV",
+            model="A2",
+        )
         self._attr_icon = "mdi:transmission-tower"
         self._attr_device_class = NumberDeviceClass.POWER
         self._attr_native_min_value = 0.0
