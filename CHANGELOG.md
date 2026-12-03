@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/HA-AndersenEV/hassio-andersen-ev/compare/v0.17.0...v0.18.0) (2026-12-01)
+
+
+### Features
+
+* count Lifetime Energy from charge sessions, from a start you choose ([#168](https://github.com/HA-AndersenEV/hassio-andersen-ev/issues/168)) ([b5fadff](https://github.com/HA-AndersenEV/hassio-andersen-ev/commit/b5fadffa73a139a0d55aac041a266288460b60d2))
+
 ## [0.17.0](https://github.com/HA-AndersenEV/hassio-andersen-ev/compare/v0.16.1...v0.17.0) (2026-11-11)
 
 
