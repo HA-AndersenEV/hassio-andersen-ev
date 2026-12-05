@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.18.1](https://github.com/HA-AndersenEV/hassio-andersen-ev/compare/v0.18.0...v0.18.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* cut charge history API load and back off on failed requests ([#172](https://github.com/HA-AndersenEV/hassio-andersen-ev/issues/172)) ([ef3df02](https://github.com/HA-AndersenEV/hassio-andersen-ev/commit/ef3df0246377261abad881489ed3098b52055117))
+* only ask to sign in again when the credentials are wrong ([#174](https://github.com/HA-AndersenEV/hassio-andersen-ev/issues/174)) ([5a3476b](https://github.com/HA-AndersenEV/hassio-andersen-ev/commit/5a3476ba4d4b38d847266d7f25962d43b8adc8ad))
+
 ## [0.18.0](https://github.com/HA-AndersenEV/hassio-andersen-ev/compare/v0.17.0...v0.18.0) (2026-12-01)
 
 
