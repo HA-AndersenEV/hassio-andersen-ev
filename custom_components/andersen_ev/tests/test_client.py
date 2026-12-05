@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 import requests
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
+from pycognito.exceptions import ForceChangePasswordException
 
 from andersen_ev.konnect.client import KonnectClient
 from andersen_ev.konnect.const import AUTH_RETRY_DELAYS
@@ -243,40 +244,6 @@ class TestRefreshToken:
             await client.refresh_token()
 
         assert client.refresh_token_value == "rotated-rt"
-
-    @pytest.mark.asyncio
-    async def test_non_auth_client_error_is_reraised(self):
-        """refresh_token() re-raises ClientError codes other than NotAuthorizedException."""
-        client = KonnectClient("user@example.com", "password")
-        client.refresh_token_value = "rt"
-        client.device_key = "dk"
-
-        service_error = ClientError(
-            {"Error": {"Code": "TooManyRequestsException", "Message": "slow down"}},
-            "InitiateAuth",
-        )
-
-        mock_cognito = MagicMock()
-        mock_cognito.initiate_auth.side_effect = service_error
-
-        with patch("andersen_ev.konnect.client.boto3") as mock_boto3:
-            mock_boto3.client.return_value = mock_cognito
-            with pytest.raises(ClientError):
-                await client.refresh_token()
-
-    @pytest.mark.asyncio
-    async def test_authenticate_user_wraps_exception_in_andersen_auth_error(self):
-        """authenticate_user() wraps any auth failure in AndersenAuthError."""
-        client = KonnectClient("user@example.com", "password")
-
-        with patch("andersen_ev.konnect.client.AWSSRP", side_effect=Exception("bad creds")):
-            with patch.object(
-                client,
-                "_KonnectClient__fetchUsername",
-                new=AsyncMock(return_value="test-username"),
-            ):
-                with pytest.raises(AndersenAuthError):
-                    await client.authenticate_user()
 
 
 # ---------------------------------------------------------------------------
@@ -737,33 +704,6 @@ class TestFetchUsername:
     """Tests for the private __fetchUsername() helper."""
 
     @pytest.mark.asyncio
-    async def test_non_200_raises_auth_error(self):
-        """A non-200 response raises AndersenAuthError."""
-        client = KonnectClient("user@example.com", "password")
-
-        mock_response = MagicMock()
-        mock_response.status_code = 404
-
-        with patch("andersen_ev.konnect.client.requests") as mock_requests:
-            mock_requests.post.return_value = mock_response
-            with pytest.raises(AndersenAuthError):
-                await client._KonnectClient__fetchUsername()
-
-    @pytest.mark.asyncio
-    async def test_missing_username_raises_auth_error(self):
-        """A 200 response without a 'username' key raises AndersenAuthError."""
-        client = KonnectClient("user@example.com", "password")
-
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-        mock_response.json.return_value = {"error": 'Pending user with email "x" not found'}
-
-        with patch("andersen_ev.konnect.client.requests") as mock_requests:
-            mock_requests.post.return_value = mock_response
-            with pytest.raises(AndersenAuthError):
-                await client._KonnectClient__fetchUsername()
-
-    @pytest.mark.asyncio
     async def test_success_returns_username(self):
         """A 200 response with a 'username' key returns that username."""
         client = KonnectClient("user@example.com", "password")
@@ -777,3 +717,81 @@ class TestFetchUsername:
             username = await client._KonnectClient__fetchUsername()
 
         assert username == "abc-123:1"
+
+
+def _client_error(code: str) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": code}}, "InitiateAuth")
+
+
+SIGN_IN_ERRORS = [
+    pytest.param(_client_error("NotAuthorizedException"), AndersenAuthError, id="wrong_password"),
+    pytest.param(_client_error("UserNotFoundException"), AndersenAuthError, id="unknown_user"),
+    pytest.param(_client_error("PasswordResetRequiredException"), AndersenAuthError, id="password_reset_required"),
+    pytest.param(_client_error("UserNotConfirmedException"), AndersenAuthError, id="unconfirmed_user"),
+    pytest.param(ForceChangePasswordException("change it"), AndersenAuthError, id="password_change_required"),
+    pytest.param(NotImplementedError("CUSTOM_CHALLENGE"), AndersenAuthError, id="unsupported_challenge"),
+    pytest.param(_client_error("TooManyRequestsException"), AndersenConnectionError, id="throttled"),
+    pytest.param(_client_error("InternalErrorException"), AndersenConnectionError, id="cognito_error"),
+    pytest.param(EndpointConnectionError(endpoint_url="https://cognito"), AndersenConnectionError, id="network"),
+    pytest.param(ReadTimeoutError(endpoint_url="https://cognito"), AndersenConnectionError, id="timeout"),
+]
+
+
+class TestSignInErrors:
+    """Only problems with the account are auth errors; anything temporary is a connection error."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("error", "expected"), SIGN_IN_ERRORS)
+    async def test_authenticate_user(self, error: Exception, expected: type[Exception]) -> None:
+        """A full sign-in raises an auth error only when the account needs fixing."""
+        client = KonnectClient("user@example.com", "password")
+        aws_srp = MagicMock()
+        aws_srp.authenticate_user.side_effect = error
+
+        with (
+            patch("andersen_ev.konnect.client.AWSSRP", return_value=aws_srp),
+            patch.object(client, "_KonnectClient__fetchUsername", AsyncMock(return_value="test-username")),
+            pytest.raises(expected),
+        ):
+            await client.authenticate_user()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("error", "expected"),
+        [param for param in SIGN_IN_ERRORS if param.id != "wrong_password"],
+    )
+    async def test_refresh_token(self, error: Exception, expected: type[Exception]) -> None:
+        """A token refresh failing for a temporary reason is a connection error, not an auth error."""
+        client = KonnectClient("user@example.com", "password")
+        client.refresh_token_value = "rt"
+        client.device_key = "dk"
+
+        with patch("andersen_ev.konnect.client.boto3") as boto3:
+            boto3.client.return_value.initiate_auth.side_effect = error
+            with pytest.raises(expected):
+                await client.refresh_token()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("response", "expected"),
+        [
+            pytest.param(
+                _json_response(200, {"error": "Pending user with email not found"}),
+                AndersenAuthError,
+                id="unknown_email",
+            ),
+            pytest.param(_json_response(503, "Service Unavailable"), AndersenConnectionError, id="server_error"),
+            pytest.param(
+                MagicMock(status_code=200, json=MagicMock(side_effect=ValueError("not json"))),
+                AndersenConnectionError,
+                id="unreadable_response",
+            ),
+            pytest.param(requests.ConnectionError("no route"), AndersenConnectionError, id="network"),
+        ],
+    )
+    async def test_username_lookup(self, response: MagicMock | Exception, expected: type[Exception]) -> None:
+        """Only an email the service doesn't know is an auth error."""
+        client = KonnectClient("user@example.com", "password")
+
+        with patch("andersen_ev.konnect.client.requests.post", side_effect=[response]), pytest.raises(expected):
+            await client.authenticate_user()

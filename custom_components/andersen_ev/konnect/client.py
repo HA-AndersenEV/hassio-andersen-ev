@@ -9,17 +9,38 @@ import boto3
 import requests
 from botocore.exceptions import ClientError
 from pycognito.aws_srp import AWSSRP
+from pycognito.exceptions import WarrantException
 
 from . import const
 from .changes import find_changes, format_changes
 from .device import KonnectDevice
-from .exceptions import AndersenApiError, AndersenAuthError, AndersenConnectionError
+from .exceptions import AndersenApiError, AndersenAuthError, AndersenConnectionError, AndersenError
 
 POOL_ID = "eu-west-1_t5HV3bFjl"
 POOL_REGION = "eu-west-1"
 CLIENT_ID = "23s0olnnniu5472ons0d9uoqt9"
 
 _LOGGER = logging.getLogger(__name__)
+
+# Cognito errors the user has to fix (wrong password, unknown or unconfirmed account), rather than wait out.
+_CREDENTIAL_ERROR_CODES = {
+    "NotAuthorizedException",
+    "PasswordResetRequiredException",
+    "UserNotConfirmedException",
+    "UserNotFoundException",
+}
+
+
+def _sign_in_error(err: Exception) -> AndersenError:
+    """Return an auth error for a problem with the account, or a connection error for anything temporary."""
+    # pycognito raises WarrantException for a required password change or MFA, and NotImplementedError for
+    # sign-in challenges it can't answer; neither goes away by retrying.
+    if isinstance(err, WarrantException | NotImplementedError) or (
+        isinstance(err, ClientError) and err.response.get("Error", {}).get("Code") in _CREDENTIAL_ERROR_CODES
+    ):
+        return AndersenAuthError(f"Failed to sign in: {err}")
+    return AndersenConnectionError(f"Sign-in unavailable: {err}")
+
 
 # REST response keys holding account emails, kept out of debug logs.
 _REDACT_KEYS = {"customer_id", "customerId", "email"}
@@ -105,8 +126,9 @@ class KonnectClient:
                 )
 
         except Exception as e:
-            _LOGGER.error("Authentication failed: %s", str(e))
-            raise AndersenAuthError(f"Failed to sign in: {e!s}") from e
+            error = _sign_in_error(e)
+            _LOGGER.error("Authentication failed: %s", error)
+            raise error from e
 
     def __authenticate_with_aws_srp(self):
         # This is executed in the executor pool
@@ -175,7 +197,9 @@ class KonnectClient:
                 _LOGGER.info("Refresh token expired/revoked; performing full re-authentication")
                 await self.authenticate_user()
                 return
-            raise
+            raise _sign_in_error(err) from err
+        except Exception as err:
+            raise _sign_in_error(err) from err
         self.token = result["IdToken"]
         self.token_type = result["TokenType"]
         self.token_expires_in = result["ExpiresIn"]
@@ -335,17 +359,24 @@ class KonnectClient:
         body = {"email": self.email}
 
         # Run blocking requests call in an executor to avoid blocking the event loop
-        response = await asyncio.get_event_loop().run_in_executor(
-            None, lambda: requests.post(url, json=body, timeout=30)
-        )
+        try:
+            response = await asyncio.get_event_loop().run_in_executor(
+                None, lambda: requests.post(url, json=body, timeout=30)
+            )
+        except requests.RequestException as err:
+            raise AndersenConnectionError(f"Username lookup failed: {err}") from err
 
+        # An unknown email still gets a 200, so anything else is the service failing.
         if response.status_code != 200:
-            raise AndersenAuthError("Incorrect email address")
+            raise AndersenConnectionError(f"Username lookup returned status {response.status_code}")
 
         # {'error': 'Pending user with email "x" not found'}
         # {'username': 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx:x'}
-        response_body = response.json()
-        if "username" not in response_body:
+        try:
+            response_body = response.json()
+        except ValueError as err:
+            raise AndersenConnectionError("Username lookup returned an unreadable response") from err
+        if not isinstance(response_body, dict) or "username" not in response_body:
             raise AndersenAuthError("Incorrect email address")
 
         return response_body["username"]
