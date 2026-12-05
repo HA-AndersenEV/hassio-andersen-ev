@@ -1,9 +1,11 @@
 """Tests for KonnectClient Cognito auth and device-key-aware token refresh."""
 # pylint: disable=protected-access
 
+import json
 import logging
 import time
 from collections.abc import Iterator
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,7 +14,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeou
 from pycognito.exceptions import ForceChangePasswordException
 
 from andersen_ev.konnect.client import KonnectClient
-from andersen_ev.konnect.const import AUTH_RETRY_DELAYS
+from andersen_ev.konnect.const import API_DEVICES_URL, AUTH_RETRY_DELAYS, GRAPHQL_USER_MAP_URL, USER_AGENT
 from andersen_ev.konnect.exceptions import AndersenApiError, AndersenAuthError, AndersenConnectionError
 
 # ---------------------------------------------------------------------------
@@ -419,6 +421,11 @@ class TestGetDevices:
         assert devices[0].user_lock is True
         # Empty friendlyName falls back to the default "Andersen" name.
         assert devices[1].friendly_name == "Andersen"
+        mock_requests.get.assert_called_once_with(
+            API_DEVICES_URL,
+            headers={"Authorization": "Bearer abc", "User-Agent": USER_AGENT},
+            timeout=30,
+        )
         client.ensure_valid_auth.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -551,7 +558,7 @@ class TestGetDevice:
         mock_requests.get.assert_called_once_with(
             "https://mobile-staging.andersen-ev.com/api/getDevice",
             params={"deviceId": "dev1"},
-            headers={"Authorization": "Bearer abc"},
+            headers={"Authorization": "Bearer abc", "User-Agent": USER_AGENT},
             timeout=30,
         )
         ensure_valid_auth.assert_awaited_once()
@@ -717,6 +724,12 @@ class TestFetchUsername:
             username = await client._KonnectClient__fetchUsername()
 
         assert username == "abc-123:1"
+        mock_requests.post.assert_called_once_with(
+            GRAPHQL_USER_MAP_URL,
+            json={"email": "user@example.com"},
+            headers={"User-Agent": USER_AGENT},
+            timeout=30,
+        )
 
 
 def _client_error(code: str) -> ClientError:
@@ -797,3 +810,9 @@ class TestSignInErrors:
 
         with patch("andersen_ev.konnect.client.requests.post", side_effect=[response]), pytest.raises(expected):
             await client.authenticate_user()
+
+
+def test_user_agent_names_integration_and_release() -> None:
+    """The User-Agent carries the integration name and the manifest's release version."""
+    manifest = json.loads((Path(__file__).resolve().parent.parent / "manifest.json").read_text())
+    assert USER_AGENT == f"hassio-andersen-ev/{manifest['version']}"

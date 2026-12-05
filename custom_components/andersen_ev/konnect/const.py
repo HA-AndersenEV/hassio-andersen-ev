@@ -1,6 +1,13 @@
 """Constants for the Andersen Konnect API client."""
 
+import json
+from pathlib import Path
+
 DOMAIN = "konnect"
+
+# Andersen asked for this on every request so they can trace traffic to the integration and release.
+_VERSION = json.loads((Path(__file__).resolve().parent.parent / "manifest.json").read_text())["version"]
+USER_AGENT = f"hassio-andersen-ev/{_VERSION}"
 
 GRAPHQL_URL = "https://graphql-mobile.andersen-ev.com"
 # gql's default of 10 s is too short for the charge history when the API is busy.

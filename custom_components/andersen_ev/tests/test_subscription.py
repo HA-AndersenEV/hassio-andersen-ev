@@ -107,6 +107,7 @@ async def test_transport_settings(subscription: DeviceStatusSubscription) -> Non
         url=const.GRAPHQL_WS_URL,
         subprotocols=[WebsocketsProtocolTransportBase.APOLLO_SUBPROTOCOL],
         init_payload={"authToken": "Bearer token-1"},
+        headers={"User-Agent": const.USER_AGENT},
         heartbeat=HEARTBEAT_SECONDS,
     )
 
