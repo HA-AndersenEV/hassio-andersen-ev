@@ -74,6 +74,8 @@ class DeviceStatusSubscription:
         self._token_refresh = token_refresh
         self._client: Client | None = None
         self._restart_requested = False
+        # Kept across updates() calls, so reconnecting doesn't allow another refresh straight away.
+        self._refreshed_at: float | None = None
 
     async def updates(self) -> AsyncGenerator[dict[str, Any]]:
         """Yield each deviceStatusUpdated payload until the connection ends.
@@ -84,18 +86,18 @@ class DeviceStatusSubscription:
         Any other failure raises AndersenSubscriptionError. Returns if the server
         ends the subscription. A restart() reconnects without ending the iteration.
         """
-        refreshed_at: float | None = None
         while True:
             try:
                 async with aclosing(self._stream()) as stream:
                     async for payload in stream:
                         yield payload
             except _AuthRefused as err:
+                refreshed_at = self._refreshed_at
                 if refreshed_at is not None and monotonic() - refreshed_at < const.SUBSCRIPTION_STABLE_AFTER:
                     raise AndersenAuthError(f"Subscription refused the refreshed token: {err}") from err
                 _LOGGER.debug("Subscription refused the token for %s, refreshing and retrying", self.device_id)
                 await self._token_refresh()
-                refreshed_at = monotonic()
+                self._refreshed_at = monotonic()
                 continue
             except AndersenSubscriptionError:
                 if not self._take_restart_request():

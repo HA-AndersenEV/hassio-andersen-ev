@@ -429,6 +429,18 @@ class TestChargeHistoryPolling:
         assert history.total == CHARGE_HISTORY_PAGE_SIZE * 0.5 + 8.0
         assert history.last_fetch_ok is True
 
+    async def test_retry_waits_from_when_the_fetch_finished(self, clock: _Clock) -> None:
+        """A slow failing fetch doesn't use up part of the wait before the retry."""
+        device = _make_device()
+
+        async def _slow_failure(*_args: object) -> None:
+            clock.tick(timedelta(seconds=90))
+
+        device.get_charge_history_page.side_effect = _slow_failure
+        coordinator = await self._poll(device)
+
+        assert coordinator.charge_histories["device_1"].next_fetch == clock.now + CHARGE_LOGS_RETRY[0]
+
     async def test_unexpected_error_is_not_fatal(self, caplog: pytest.LogCaptureFixture) -> None:
         """An unexpected error fetching the history doesn't fail the whole poll, and backs off."""
         device = _make_device()

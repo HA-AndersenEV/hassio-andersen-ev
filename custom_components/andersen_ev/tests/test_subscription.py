@@ -182,6 +182,23 @@ async def test_refresh_allowed_again_only_after_a_while(
     assert tokens.refresh.await_count == refreshes
 
 
+async def test_refresh_limit_survives_a_reconnect(subscription: DeviceStatusSubscription, tokens: _Tokens) -> None:
+    """A refused token after a dropped connection isn't refreshed again straight away."""
+    first = _mock_client(_payload(1), UNAUTHENTICATED)
+    dropped = _mock_client(TransportClosed("closed"))
+    refused = _mock_client(UNAUTHENTICATED)
+    with (
+        patch("andersen_ev.konnect.subscription.Client", side_effect=[first, dropped, refused]),
+        patch("andersen_ev.konnect.subscription.monotonic", side_effect=[0, 10]),
+    ):
+        with pytest.raises(AndersenSubscriptionError):
+            await _collect(subscription)
+        with pytest.raises(AndersenAuthError):
+            await _collect(subscription)
+
+    tokens.refresh.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     "error",
     [

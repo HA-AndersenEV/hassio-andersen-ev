@@ -327,9 +327,11 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
         try:
             while True:
                 reason: object = "the server ended the subscription"
-                started = monotonic()
+                connected_at: float | None = None
                 try:
                     async for payload in device.subscription.updates():
+                        if connected_at is None:
+                            connected_at = monotonic()
                         self._handle_subscription_payload(device, payload)
                 except AndersenAuthError as err:
                     # Retrying with credentials that are refused would only repeat the failure.
@@ -351,7 +353,7 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
                     reason = err
                 # Only a connection that stayed up resets the backoff, so one that drops straight after
                 # its first payload can't reconnect every few seconds.
-                if monotonic() - started >= SUBSCRIPTION_STABLE_AFTER:
+                if connected_at is not None and monotonic() - connected_at >= SUBSCRIPTION_STABLE_AFTER:
                     retry_delay = SUBSCRIPTION_RETRY_MIN
                 self._mark_subscription_lost(device, reason, retry_delay)
                 await asyncio.sleep(retry_delay)
@@ -449,8 +451,7 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
     async def _update_charge_logs(self, device: KonnectDevice) -> None:
         """Fetch the device's last charge and new charge sessions when due, and work out its energy totals."""
         history = self.charge_histories.setdefault(device.device_id, ChargeHistory())
-        now = dt_util.utcnow()
-        if not history.fetch_due(now):
+        if not history.fetch_due(dt_util.utcnow()):
             return
         try:
             await device.get_last_charge()
@@ -461,7 +462,8 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
         except Exception as err:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             _LOGGER.warning("Failed to fetch the charge history for %s: %s", device.friendly_name, err)
             ok = False
-        history.fetch_done(now, ok)
+        # From when the fetch finished, so slow failing requests don't eat into the wait.
+        history.fetch_done(dt_util.utcnow(), ok)
         if not ok:
             _LOGGER.debug("Retrying the charge logs for %s at %s", device.friendly_name, history.next_fetch)
         history.recalculate(device.live_status, self.lifetime_energy_from)

@@ -218,7 +218,7 @@ async def test_backoff_is_capped(mock_device: KonnectDevice) -> None:
 async def test_backoff_resets_once_a_connection_stays_up(
     mock_device: KonnectDevice, third_connection_lasts: int, expected: list[int]
 ) -> None:
-    """Only a connection that stays up resets the retry delay, so one dropping straight after a payload backs off."""
+    """Only a connection up for a while after its first payload resets the retry delay."""
     harness = _Harness()
     _attach_subscription(
         mock_device,
@@ -227,8 +227,8 @@ async def test_backoff_resets_once_a_connection_stays_up(
         _connection(INITIAL, AndersenSubscriptionError("down")),
         _connection(AndersenSubscriptionError("down")),
     )
-    # Start and end of each connection.
-    times = [0, 1, 10, 11, 20, 20 + third_connection_lasts, 100, 101]
+    # The third connection's first payload and its end; connections without a payload are never timed.
+    times = [20, 20 + third_connection_lasts]
 
     with patch("andersen_ev.monotonic", side_effect=times):
         sleep = await _run_until_sleeps(harness.coordinator, mock_device, 4)
