@@ -515,17 +515,19 @@ class TestGetDevices:
     async def test_get_devices_gives_up_after_a_second_401(self) -> None:
         """A token the API keeps refusing is refreshed once, rather than in an endless loop."""
         client = KonnectClient("user@example.com", "password")
-        client.ensure_valid_auth = AsyncMock()
-        client.refresh_token = AsyncMock()
         client.token = "abc"
         unauthorized_response = MagicMock(status_code=401, text="Unauthorized")
 
-        with patch("andersen_ev.konnect.client.requests") as mock_requests:
+        with (
+            patch.object(client, "ensure_valid_auth", AsyncMock()),
+            patch.object(client, "refresh_token", AsyncMock()) as refresh_token,
+            patch("andersen_ev.konnect.client.requests") as mock_requests,
+        ):
             mock_requests.get.return_value = unauthorized_response
             with pytest.raises(AndersenConnectionError):
                 await client.getDevices()
 
-        client.refresh_token.assert_awaited_once()
+        refresh_token.assert_awaited_once()
         assert mock_requests.get.call_count == 2
 
     @pytest.mark.asyncio

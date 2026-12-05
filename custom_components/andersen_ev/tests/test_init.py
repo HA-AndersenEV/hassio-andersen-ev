@@ -1,11 +1,12 @@
 """Tests for the Andersen EV integration setup, coordinator, and services."""
 
 import logging
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from freezegun.api import FrozenDateTimeFactory
 from homeassistant.const import Platform
 from homeassistant.core import SupportsResponse
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError, ServiceValidationError
@@ -342,6 +343,27 @@ class TestAsyncUpdateData:
         assert "REST device data for Device is available again" in caplog.text
 
 
+class _Clock:
+    """Stands in for dt_util.utcnow, moved on by tick()."""
+
+    def __init__(self) -> None:
+        self.now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def tick(self, delta: timedelta) -> None:
+        self.now += delta
+
+
+@pytest.fixture
+def clock() -> Iterator[_Clock]:
+    """Control the time the coordinator sees."""
+    clock = _Clock()
+    with patch("andersen_ev.dt_util.utcnow", clock):
+        yield clock
+
+
 class TestChargeHistoryPolling:
     """Tests for the charge logs fetched by the polls."""
 
@@ -354,7 +376,7 @@ class TestChargeHistoryPolling:
         await coordinator._async_update_data()
         return coordinator
 
-    async def test_first_poll_loads_every_session_then_waits(self, freezer: FrozenDateTimeFactory) -> None:
+    async def test_first_poll_loads_every_session_then_waits(self, clock: _Clock) -> None:
         """Polls before the interval fetch nothing, then only the last day's sessions are fetched."""
         device = _make_device()
         coordinator = await self._poll(device)
@@ -364,22 +386,20 @@ class TestChargeHistoryPolling:
         assert history.last_fetch_ok is True
         device.get_charge_history_page.assert_awaited_once_with(HISTORY_START, 0)
         device.get_last_charge.assert_awaited_once()
-        coordinator._history_store.async_delay_save.assert_called_once()
+        cast(MagicMock, coordinator._history_store).async_delay_save.assert_called_once()
 
-        freezer.tick(CHARGE_LOGS_INTERVAL - timedelta(seconds=1))
+        clock.tick(CHARGE_LOGS_INTERVAL - timedelta(seconds=1))
         await self._poll(device, coordinator)
         device.get_charge_history_page.assert_awaited_once()
         device.get_last_charge.assert_awaited_once()
 
-        freezer.tick(timedelta(seconds=1))
+        clock.tick(timedelta(seconds=1))
         await self._poll(device, coordinator)
         device.get_charge_history_page.assert_awaited_with("2026-11-19T02:04:22.000Z", 0)
         assert device.get_last_charge.await_count == 2
         assert history.total == 8.0
 
-    async def test_first_load_pages_with_a_pause_and_resumes_after_a_failure(
-        self, freezer: FrozenDateTimeFactory
-    ) -> None:
+    async def test_first_load_pages_with_a_pause_and_resumes_after_a_failure(self, clock: _Clock) -> None:
         """Pages fetched before a failure are kept, and the retry carries on after them once backed off."""
         full_page = [
             {"uuid": f"old_{i}", "startDateTime": "2026-11-18T02:04:22.000Z", "chargeEnergyTotal": 0.5}
@@ -399,11 +419,11 @@ class TestChargeHistoryPolling:
             (HISTORY_START, CHARGE_HISTORY_PAGE_SIZE),
         ]
 
-        freezer.tick(CHARGE_LOGS_RETRY[0] - timedelta(seconds=1))
+        clock.tick(CHARGE_LOGS_RETRY[0] - timedelta(seconds=1))
         await self._poll(device, coordinator)
         assert device.get_charge_history_page.await_count == 2
 
-        freezer.tick(timedelta(seconds=1))
+        clock.tick(timedelta(seconds=1))
         await self._poll(device, coordinator)
         device.get_charge_history_page.assert_awaited_with(HISTORY_START, CHARGE_HISTORY_PAGE_SIZE)
         assert history.total == CHARGE_HISTORY_PAGE_SIZE * 0.5 + 8.0

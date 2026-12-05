@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, Self
 
 from homeassistant.util import dt as dt_util
 
@@ -114,7 +114,7 @@ class ChargeHistory:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> ChargeHistory:
+    def from_dict(cls, data: dict[str, Any]) -> Self:
         """Restore the sessions saved by as_dict."""
         history = cls()
         history.merge(
