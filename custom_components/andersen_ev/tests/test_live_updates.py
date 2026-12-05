@@ -7,10 +7,17 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.util import dt as dt_util
 
 from andersen_ev import AndersenEvCoordinator
 from andersen_ev.charge_history import ChargeHistory
-from andersen_ev.const import LIVE_STATUS_TIMEOUT, SUBSCRIPTION_RETRY_MAX, SUBSCRIPTION_RETRY_MIN
+from andersen_ev.const import (
+    CHARGE_LOGS_AFTER_SESSION,
+    LIVE_STATUS_TIMEOUT,
+    SUBSCRIPTION_RETRY_MAX,
+    SUBSCRIPTION_RETRY_MIN,
+)
+from andersen_ev.konnect.const import SUBSCRIPTION_STABLE_AFTER
 from andersen_ev.konnect.device import KonnectDevice
 from andersen_ev.konnect.exceptions import AndersenAuthError, AndersenSubscriptionError
 
@@ -201,10 +208,18 @@ async def test_backoff_is_capped(mock_device: KonnectDevice) -> None:
     assert [c.args[0] for c in sleep.call_args_list] == [5, 10, 20, 40, 80, 160, SUBSCRIPTION_RETRY_MAX, 300]
 
 
-async def test_backoff_resets_after_a_payload(mock_device: KonnectDevice) -> None:
-    """A payload on a new connection resets the retry delay to the minimum."""
+@pytest.mark.parametrize(
+    ("third_connection_lasts", "expected"),
+    [
+        pytest.param(SUBSCRIPTION_STABLE_AFTER, [5, 10, 5, 10], id="stayed_up"),
+        pytest.param(SUBSCRIPTION_STABLE_AFTER - 1, [5, 10, 20, 40], id="dropped_after_its_first_payload"),
+    ],
+)
+async def test_backoff_resets_once_a_connection_stays_up(
+    mock_device: KonnectDevice, third_connection_lasts: int, expected: list[int]
+) -> None:
+    """Only a connection up for a while after its first payload resets the retry delay."""
     harness = _Harness()
-    coordinator = harness.coordinator
     _attach_subscription(
         mock_device,
         _connection(AndersenSubscriptionError("down")),
@@ -212,10 +227,13 @@ async def test_backoff_resets_after_a_payload(mock_device: KonnectDevice) -> Non
         _connection(INITIAL, AndersenSubscriptionError("down")),
         _connection(AndersenSubscriptionError("down")),
     )
+    # The third connection's first payload and its end; connections without a payload are never timed.
+    times = [20, 20 + third_connection_lasts]
 
-    sleep = await _run_until_sleeps(coordinator, mock_device, 4)
+    with patch("andersen_ev.monotonic", side_effect=times):
+        sleep = await _run_until_sleeps(harness.coordinator, mock_device, 4)
 
-    assert [c.args[0] for c in sleep.call_args_list] == [5, 10, 5, 10]
+    assert [c.args[0] for c in sleep.call_args_list] == expected
 
 
 async def test_disconnected_since_set_until_first_payload(mock_device: KonnectDevice) -> None:
@@ -479,6 +497,7 @@ def test_payload_updates_energy_totals(mock_device: KonnectDevice) -> None:
     harness.entry.options = {}
     history = ChargeHistory()
     history.merge([{"uuid": "log", "startDateTime": "2026-11-19T08:55:51.000Z", "chargeEnergyTotal": 1.0}])
+    history.loaded = True
     harness.coordinator.charge_histories[mock_device.device_id] = history
 
     harness.coordinator._handle_subscription_payload(
@@ -487,3 +506,29 @@ def test_payload_updates_energy_totals(mock_device: KonnectDevice) -> None:
 
     assert history.total == 1.5
     harness.listeners.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "fetch_soon"),
+    [
+        pytest.param(3, 2, True, id="charging_stopped"),
+        pytest.param(3, 1, True, id="unplugged_while_charging"),
+        pytest.param(2, 3, False, id="charging_started"),
+        pytest.param(1, 2, False, id="plugged_in"),
+    ],
+)
+def test_session_end_fetches_charge_logs_soon(
+    mock_device: KonnectDevice, before: int, after: int, fetch_soon: bool
+) -> None:
+    """Charging stopping brings the next charge log fetch forward, to pick up the finished session."""
+    harness = _Harness()
+    harness.entry.options = {}
+    history = ChargeHistory()
+    history.fetch_done(dt_util.utcnow(), True)
+    harness.coordinator.charge_histories[mock_device.device_id] = history
+    harness.coordinator._handle_subscription_payload(mock_device, {**INITIAL, "evseState": before})
+
+    harness.coordinator._handle_subscription_payload(mock_device, {**INITIAL, "evseState": after})
+
+    assert history.next_fetch is not None
+    assert (history.next_fetch - dt_util.utcnow() <= CHARGE_LOGS_AFTER_SESSION) is fetch_soon

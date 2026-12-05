@@ -3,6 +3,13 @@
 DOMAIN = "konnect"
 
 GRAPHQL_URL = "https://graphql-mobile.andersen-ev.com"
+# gql's default of 10 s is too short for the charge history when the API is busy.
+GRAPHQL_EXECUTE_TIMEOUT = 30  # seconds
+# Waits before signing in again after a failed sign-in or token refresh, longest repeated, so every
+# caller retrying at once can't hammer Cognito.
+AUTH_RETRY_DELAYS = (60, 120, 300, 900, 3600)  # seconds
+# A subscription that stays up this long resets the reconnect backoff and allows another token refresh.
+SUBSCRIPTION_STABLE_AFTER = 60  # seconds
 GRAPHQL_WS_URL = "wss://graphql-mobile.andersen-ev.com/graphql"
 GRAPHQL_USER_MAP_URL = "https://graphql.andersen-ev.com/get-pending-user"
 
@@ -209,7 +216,7 @@ query getDeviceChargeHistory($id: ID!, $limit: Int, $offset: Int, $dateFrom: Dat
   }
 }
 """
-CHARGE_HISTORY_PAGE_SIZE = 100
+CHARGE_HISTORY_PAGE_SIZE = 1000
 
 GRAPHQL_DEVICE_INFO_QUERY = """
 query getDevice($id: ID!) {

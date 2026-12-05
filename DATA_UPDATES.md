@@ -18,22 +18,33 @@ session's energy from it to the polled charge history.
   1-3 seconds. Nothing is assumed in the meantime, so the entity never shows a value the charger
   hasn't confirmed.
 * If the connection drops, the integration reconnects after 5 seconds, backing off to every 5
-  minutes. One warning is logged when it is lost and one message when it is restored. Entities keep
+  minutes. The wait only goes back to 5 seconds once a connection has stayed up for a minute. One warning is logged when it is lost and one message when it is restored. Entities keep
   their last values until the connection has been down for 5 minutes, then become unavailable
   until it returns.
-* If the subscription refuses the login even after refreshing it, the integration stops retrying
+* If the subscription refuses a freshly refreshed login within a minute, the integration stops retrying
   and asks you to sign in again (re-authentication).
 
-**Some data is still polled**, every 60 seconds, because the subscription doesn't carry it:
+**Some data is still polled**, because the subscription doesn't carry it:
 
-| Polled | Used for |
-|---|---|
-| Charge history (GraphQL `getDeviceCalculatedChargeLogs`) | The last-session energy and cost sensors: Total, Grid, Solar and Surplus Energy, and Total, Grid, Solar and Surplus Cost |
-| Charger list (REST `getDevices`) | Finding chargers added to or removed from the account |
-| Full charge history (GraphQL `getDeviceCalculatedChargeLogs`, every session) | The Lifetime Energy and Daily Energy sensors. All of it is fetched once after Home Assistant starts, then only the last day's sessions |
-| Device settings (REST `getDevice`) | Part of the Charge status sensor |
+| Polled | How often | Used for |
+|---|---|---|
+| Charger list (REST `getDevices`) | Every 60 seconds | Finding chargers added to or removed from the account |
+| Device settings (REST `getDevice`) | Every 60 seconds | Part of the Charge status sensor |
+| Last session (GraphQL `getDeviceCalculatedChargeLogs`) | At startup, 2 minutes after charging stops, and every 30 minutes | The last-session energy and cost sensors: Total, Grid, Solar and Surplus Energy, and Total, Grid, Solar and Surplus Cost |
+| Charge history (GraphQL `getDeviceCalculatedChargeLogs`, every session) | As the last session | The Lifetime Energy and Daily Energy sensors |
+
+The charge history is fetched in full only once: in pages of 1000 sessions (a single request for most
+chargers), 2 seconds apart, and saved
+so restarts don't fetch it again. After that only the last day's sessions are fetched. If a page
+fails, the pages already fetched are kept and the next try carries on from there. Failed charge log
+fetches are retried after 1, 2, 5 and 15 minutes, then every hour until they work. While
+charging, Lifetime Energy and Daily Energy follow the running session from the live connection.
 
 The schedule names and the cost currency are read once at startup.
+
+If signing in or refreshing the login fails (other than a wrong password, which asks you to sign in
+again), the integration waits 1, 2, 5 and 15 minutes, then every hour, before trying again; requests
+in between fail without contacting Andersen.
 
 See [ENTITIES.md](ENTITIES.md) for the source of each entity's value.
 

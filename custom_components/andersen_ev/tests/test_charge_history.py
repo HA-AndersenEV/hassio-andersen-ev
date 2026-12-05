@@ -1,17 +1,20 @@
 """Tests for the charge history energy totals."""
 
-from datetime import UTC, datetime
+import json
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from andersen_ev.charge_history import HISTORY_START, ChargeHistory, parse_time
+from andersen_ev.const import CHARGE_LOGS_AFTER_SESSION, CHARGE_LOGS_INTERVAL, CHARGE_LOGS_RETRY
 
 # Two sessions from the charge history, newest first as the API returns them.
 LOGS = [
     {"uuid": "dev_2026-11-19T08:55:51Z", "startDateTime": "2026-11-19T08:55:51.000Z", "chargeEnergyTotal": 1.5},
     {"uuid": "dev_2026-11-19T02:04:22Z", "startDateTime": "2026-11-19T02:04:22.000Z", "chargeEnergyTotal": 6.5},
 ]
+NOW = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
 # The live status for the newer session; its start is a few seconds before the charge log's.
 LIVE_NEWER = {"chargeStatus": {"start": "2026-11-19T08:55:46Z", "chargeEnergyTotal": 2.0}}
 
@@ -19,6 +22,7 @@ LIVE_NEWER = {"chargeStatus": {"start": "2026-11-19T08:55:46Z", "chargeEnergyTot
 def _history(logs: list[dict[str, Any]] | None = None) -> ChargeHistory:
     history = ChargeHistory()
     history.merge(LOGS if logs is None else logs)
+    history.loaded = True
     return history
 
 
@@ -49,7 +53,7 @@ class TestChargeHistory:
         history.recalculate(LIVE_NEWER, None)
 
         assert history.loaded is False
-        assert history.date_from == HISTORY_START
+        assert history.fetch_start() == (HISTORY_START, 0)
         assert history.total is None
         assert history.counted is None
 
@@ -66,7 +70,7 @@ class TestChargeHistory:
         history = _history([])
         history.recalculate({}, None)
 
-        assert history.date_from == HISTORY_START
+        assert history.fetch_start() == (HISTORY_START, 0)
         assert history.total == 0.0
 
     @pytest.mark.parametrize(
@@ -83,14 +87,14 @@ class TestChargeHistory:
     )
     def test_next_fetch_starts_at_the_earliest_recent_session(self, logs: list[dict[str, Any]], expected: str) -> None:
         """Recent sessions are fetched again from one's exact start, so the API returns them whole."""
-        assert _history(logs).date_from == expected
+        assert _history(logs).fetch_start() == (expected, 0)
 
     def test_log_finished_after_the_next_sessions_is_picked_up(self) -> None:
         """Back-to-back sessions: the earlier one's final log can arrive after the later one's first log."""
         history = _history([{**LOGS[1], "chargeEnergyTotal": 3.0}])
         history.merge([LOGS[0]])
 
-        assert history.date_from == LOGS[1]["startDateTime"]
+        assert history.fetch_start() == (LOGS[1]["startDateTime"], 0)
         history.merge(LOGS)
         history.recalculate({}, None)
         assert history.total == 8.0
@@ -219,3 +223,82 @@ class TestChargeHistory:
         history.recalculate(live_status, count_from)
 
         assert history.counted == expected
+
+    def test_part_loaded_carries_on_after_the_sessions_fetched(self) -> None:
+        """A first load that failed part way resumes after the pages it got, and has no totals until it's done."""
+        history = ChargeHistory()
+        history.merge(LOGS)
+        history.recalculate({}, None)
+
+        assert history.fetch_start() == (HISTORY_START, 2)
+        assert history.total is None
+
+    @pytest.mark.parametrize("loaded", [pytest.param(True, id="loaded"), pytest.param(False, id="part_loaded")])
+    def test_saved_and_restored(self, loaded: bool) -> None:
+        """The sessions and whether they're all loaded survive a restart."""
+        history = ChargeHistory()
+        history.merge(LOGS)
+        history.loaded = loaded
+
+        restored = ChargeHistory.from_dict(json.loads(json.dumps(history.as_dict())))
+        restored.recalculate({}, None)
+
+        assert restored.loaded is loaded
+        assert restored.fetch_start() == history.fetch_start()
+        assert restored.total == (8.0 if loaded else None)
+
+
+class TestFetchSchedule:
+    """Tests for when ChargeHistory says the charge logs are next fetched."""
+
+    def test_due_at_first_then_at_the_regular_interval(self) -> None:
+        """The first poll fetches, then the next fetch waits for the interval."""
+        history = ChargeHistory()
+        assert history.fetch_due(NOW)
+
+        history.fetch_done(NOW, True)
+
+        assert history.last_fetch_ok is True
+        assert not history.fetch_due(NOW + CHARGE_LOGS_INTERVAL - timedelta(seconds=1))
+        assert history.fetch_due(NOW + CHARGE_LOGS_INTERVAL)
+
+    def test_failures_back_off_then_reset(self) -> None:
+        """Each failure waits longer, up to the longest wait, and a success goes back to the interval."""
+        history = ChargeHistory()
+        waits = []
+        for _ in range(len(CHARGE_LOGS_RETRY) + 1):
+            history.fetch_done(NOW, False)
+            assert history.next_fetch is not None
+            waits.append(history.next_fetch - NOW)
+
+        assert waits == [*CHARGE_LOGS_RETRY, CHARGE_LOGS_RETRY[-1]]
+        assert history.last_fetch_ok is False
+
+        history.fetch_done(NOW, True)
+        assert history.failures == 0
+        assert history.next_fetch == NOW + CHARGE_LOGS_INTERVAL
+
+    def test_session_end_brings_the_fetch_forward(self) -> None:
+        """A finished session is fetched soon after, rather than at the next regular fetch."""
+        history = ChargeHistory()
+        history.fetch_done(NOW, True)
+
+        history.session_ended(NOW)
+
+        assert history.next_fetch == NOW + CHARGE_LOGS_AFTER_SESSION
+
+    def test_session_end_never_delays_an_earlier_fetch(self) -> None:
+        """A fetch already due sooner is kept."""
+        history = ChargeHistory()
+        history.session_ended(NOW)
+
+        assert history.next_fetch is None
+
+    def test_session_end_keeps_the_backoff(self) -> None:
+        """While fetches are failing, a session ending doesn't cut the wait short."""
+        history = ChargeHistory()
+        history.fetch_done(NOW, False)
+
+        history.session_ended(NOW)
+
+        assert history.next_fetch == NOW + CHARGE_LOGS_RETRY[0]

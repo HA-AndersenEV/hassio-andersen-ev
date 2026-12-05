@@ -11,6 +11,7 @@ import requests
 from botocore.exceptions import ClientError
 
 from andersen_ev.konnect.client import KonnectClient
+from andersen_ev.konnect.const import AUTH_RETRY_DELAYS
 from andersen_ev.konnect.exceptions import AndersenApiError, AndersenAuthError, AndersenConnectionError
 
 # ---------------------------------------------------------------------------
@@ -345,6 +346,46 @@ class TestIsTokenValid:
         assert await client.is_token_valid() is True
 
 
+class TestSignInBackoff:
+    """Tests for the wait refresh_token() enforces after failed sign-ins."""
+
+    @pytest.mark.asyncio
+    async def test_failures_back_off_then_reset(self) -> None:
+        """Each failure waits longer before Cognito is tried again, and a success clears the wait."""
+        client = KonnectClient("user@example.com", "password")
+        renew = AsyncMock(side_effect=ClientError({"Error": {"Code": "TooManyRequestsException"}}, "InitiateAuth"))
+        waits = []
+        with (
+            patch.object(client, "_renew_token", renew),
+            patch("andersen_ev.konnect.client.monotonic", return_value=1000.0),
+        ):
+            for _ in range(len(AUTH_RETRY_DELAYS) + 1):
+                client._auth_retry_at = 0.0
+                with pytest.raises(ClientError):
+                    await client.refresh_token()
+                waits.append(client._auth_retry_at - 1000.0)
+
+            client._auth_retry_at = 0.0
+            renew.side_effect = None
+            await client.refresh_token()
+
+        assert waits == [*AUTH_RETRY_DELAYS, AUTH_RETRY_DELAYS[-1]]
+        assert client._auth_failures == 0
+
+    @pytest.mark.asyncio
+    async def test_no_sign_in_while_waiting(self) -> None:
+        """Callers during the wait get a connection error without Cognito being called."""
+        client = KonnectClient("user@example.com", "password")
+        renew = AsyncMock(side_effect=AndersenAuthError("Failed to sign in"))
+        with patch.object(client, "_renew_token", renew):
+            with pytest.raises(AndersenAuthError):
+                await client.refresh_token()
+            with pytest.raises(AndersenConnectionError, match="Sign-in failed recently"):
+                await client.refresh_token()
+
+        renew.assert_awaited_once()
+
+
 # ---------------------------------------------------------------------------
 # ensure_valid_auth()
 # ---------------------------------------------------------------------------
@@ -468,6 +509,25 @@ class TestGetDevices:
 
         assert devices == []
         client.refresh_token.assert_awaited_once()
+        assert mock_requests.get.call_count == 2
+
+    @pytest.mark.asyncio
+    async def test_get_devices_gives_up_after_a_second_401(self) -> None:
+        """A token the API keeps refusing is refreshed once, rather than in an endless loop."""
+        client = KonnectClient("user@example.com", "password")
+        client.token = "abc"
+        unauthorized_response = MagicMock(status_code=401, text="Unauthorized")
+
+        with (
+            patch.object(client, "ensure_valid_auth", AsyncMock()),
+            patch.object(client, "refresh_token", AsyncMock()) as refresh_token,
+            patch("andersen_ev.konnect.client.requests") as mock_requests,
+        ):
+            mock_requests.get.return_value = unauthorized_response
+            with pytest.raises(AndersenConnectionError):
+                await client.getDevices()
+
+        refresh_token.assert_awaited_once()
         assert mock_requests.get.call_count == 2
 
     @pytest.mark.asyncio

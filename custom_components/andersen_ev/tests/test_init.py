@@ -1,7 +1,9 @@
 """Tests for the Andersen EV integration setup, coordinator, and services."""
 
 import logging
-from datetime import UTC, datetime
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from typing import cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -16,13 +18,17 @@ from andersen_ev import (
     AndersenEvCoordinator,
     _make_stale_device_listener,
     async_migrate_entry,
+    async_remove_entry,
     async_setup,
     async_setup_entry,
     async_unload_entry,
 )
-from andersen_ev.charge_history import HISTORY_START
+from andersen_ev.charge_history import HISTORY_START, ChargeHistory
 from andersen_ev.const import (
     ATTR_DEVICE_ID,
+    CHARGE_HISTORY_PAGE_DELAY,
+    CHARGE_LOGS_INTERVAL,
+    CHARGE_LOGS_RETRY,
     CONF_LIFETIME_ENERGY_FROM,
     DOMAIN,
     LIVE_STATUS_SETUP_TIMEOUT,
@@ -31,6 +37,7 @@ from andersen_ev.const import (
     SERVICE_GET_DEVICE_STATUS,
     SERVICE_RCM_RESET,
 )
+from andersen_ev.konnect.const import CHARGE_HISTORY_PAGE_SIZE
 from andersen_ev.konnect.exceptions import AndersenApiError, AndersenAuthError, AndersenError
 
 
@@ -40,11 +47,13 @@ def _make_coordinator(client=None, hass=None):
     coordinator.client = client or MagicMock()
     coordinator.devices = []
     coordinator._rest_failing = set()
+    coordinator._devices_failing = False
     coordinator._subscription_tasks = {}
     coordinator._subscription_failing = set()
     coordinator._live_status_received = {}
     coordinator._live_timeout_unsubs = {}
     coordinator.charge_histories = {}
+    coordinator._history_store = MagicMock()
     coordinator.hass = hass if hass is not None else MagicMock()
     coordinator.config_entry = MagicMock(entry_id="test_entry_id")
     setattr(coordinator, "async_start_subscriptions", MagicMock())
@@ -70,7 +79,7 @@ def _make_device(device_id="device_1", friendly_name="Device", user_lock=False):
     device.disable_all_schedules = AsyncMock()
     device.reset_rcm = AsyncMock()
     device.get_device_info = AsyncMock(return_value={"info": "data"})
-    device.get_charge_history = AsyncMock(return_value=CHARGE_LOGS)
+    device.get_charge_history_page = AsyncMock(return_value=CHARGE_LOGS)
     device.live_status = {}
     return device
 
@@ -207,6 +216,34 @@ class TestAsyncUpdateData:
         assert result == [cached_device]
         mock_create_issue.assert_called_once()
 
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(AndersenError("network unreachable"), id="connection_error"),
+            pytest.param(AndersenApiError("missing 'devices' key"), id="api_shape_error"),
+        ],
+    )
+    async def test_cached_devices_warn_once_then_log_recovery(
+        self, error: AndersenError, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Repeated failed polls warn only once, and the next successful poll logs the recovery."""
+        device = _make_device()
+        client = MagicMock()
+        client.getDevices = AsyncMock(side_effect=error)
+        coordinator = _make_coordinator(client)
+        coordinator.devices = [device]
+
+        with caplog.at_level(logging.DEBUG):
+            await coordinator._async_update_data()
+            await coordinator._async_update_data()
+            client.getDevices = AsyncMock(return_value=[device])
+            await coordinator._async_update_data()
+
+        warnings = [r for r in caplog.records if "using cached device data" in r.getMessage()]
+        assert [r.levelno for r in warnings] == [logging.WARNING, logging.DEBUG]
+        assert "Device list from the Andersen EV API is available again" in caplog.text
+        assert coordinator._devices_failing is False
+
     @pytest.mark.asyncio
     async def test_empty_devices_with_cache_returns_cached_devices(self):
         cached_device = _make_device()
@@ -306,55 +343,114 @@ class TestAsyncUpdateData:
         assert "REST device data for Device is available again" in caplog.text
 
 
-class TestChargeHistoryPolling:
-    """Tests for the charge history fetched by each poll."""
+class _Clock:
+    """Stands in for dt_util.utcnow, moved on by tick()."""
 
-    async def _poll(self, device: MagicMock) -> AndersenEvCoordinator:
-        client = MagicMock()
-        client.getDevices = AsyncMock(return_value=[device])
-        coordinator = _make_coordinator(client)
-        coordinator.config_entry.options = {}
+    def __init__(self) -> None:
+        self.now = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+    def tick(self, delta: timedelta) -> None:
+        self.now += delta
+
+
+@pytest.fixture
+def clock() -> Iterator[_Clock]:
+    """Control the time the coordinator sees."""
+    clock = _Clock()
+    with patch("andersen_ev.dt_util.utcnow", clock):
+        yield clock
+
+
+class TestChargeHistoryPolling:
+    """Tests for the charge logs fetched by the polls."""
+
+    async def _poll(self, device: MagicMock, coordinator: AndersenEvCoordinator | None = None) -> AndersenEvCoordinator:
+        if coordinator is None:
+            client = MagicMock()
+            client.getDevices = AsyncMock(return_value=[device])
+            coordinator = _make_coordinator(client)
+            coordinator.config_entry.options = {}
         await coordinator._async_update_data()
         return coordinator
 
-    async def test_first_poll_loads_every_session_then_only_recent_ones(self) -> None:
-        """Later polls fetch only the last day's sessions rather than reloading everything."""
+    async def test_first_poll_loads_every_session_then_waits(self, clock: _Clock) -> None:
+        """Polls before the interval fetch nothing, then only the last day's sessions are fetched."""
         device = _make_device()
         coordinator = await self._poll(device)
 
         history = coordinator.charge_histories["device_1"]
         assert history.total == 8.0
         assert history.last_fetch_ok is True
-        device.get_charge_history.assert_awaited_once_with(HISTORY_START)
+        device.get_charge_history_page.assert_awaited_once_with(HISTORY_START, 0)
+        device.get_last_charge.assert_awaited_once()
+        cast(MagicMock, coordinator._history_store).async_delay_save.assert_called_once()
 
-        await coordinator._async_update_data()
+        clock.tick(CHARGE_LOGS_INTERVAL - timedelta(seconds=1))
+        await self._poll(device, coordinator)
+        device.get_charge_history_page.assert_awaited_once()
+        device.get_last_charge.assert_awaited_once()
 
-        device.get_charge_history.assert_awaited_with("2026-11-19T02:04:22.000Z")
+        clock.tick(timedelta(seconds=1))
+        await self._poll(device, coordinator)
+        device.get_charge_history_page.assert_awaited_with("2026-11-19T02:04:22.000Z", 0)
+        assert device.get_last_charge.await_count == 2
         assert history.total == 8.0
 
-    async def test_failed_fetch_is_retried_from_the_start(self) -> None:
-        """A failed first load leaves the totals unknown until a later poll loads everything."""
+    async def test_first_load_pages_with_a_pause_and_resumes_after_a_failure(self, clock: _Clock) -> None:
+        """Pages fetched before a failure are kept, and the retry carries on after them once backed off."""
+        full_page = [
+            {"uuid": f"old_{i}", "startDateTime": "2026-11-18T02:04:22.000Z", "chargeEnergyTotal": 0.5}
+            for i in range(CHARGE_HISTORY_PAGE_SIZE)
+        ]
         device = _make_device()
-        device.get_charge_history.return_value = None
+        device.get_charge_history_page.side_effect = [full_page, None, CHARGE_LOGS]
+        with patch("andersen_ev.asyncio.sleep") as sleep:
+            coordinator = await self._poll(device)
+        sleep.assert_awaited_once_with(CHARGE_HISTORY_PAGE_DELAY)
+
+        history = coordinator.charge_histories["device_1"]
+        assert history.total is None
+        assert history.last_fetch_ok is False
+        assert [c.args for c in device.get_charge_history_page.await_args_list] == [
+            (HISTORY_START, 0),
+            (HISTORY_START, CHARGE_HISTORY_PAGE_SIZE),
+        ]
+
+        clock.tick(CHARGE_LOGS_RETRY[0] - timedelta(seconds=1))
+        await self._poll(device, coordinator)
+        assert device.get_charge_history_page.await_count == 2
+
+        clock.tick(timedelta(seconds=1))
+        await self._poll(device, coordinator)
+        device.get_charge_history_page.assert_awaited_with(HISTORY_START, CHARGE_HISTORY_PAGE_SIZE)
+        assert history.total == CHARGE_HISTORY_PAGE_SIZE * 0.5 + 8.0
+        assert history.last_fetch_ok is True
+
+    async def test_retry_waits_from_when_the_fetch_finished(self, clock: _Clock) -> None:
+        """A slow failing fetch doesn't use up part of the wait before the retry."""
+        device = _make_device()
+
+        async def _slow_failure(*_args: object) -> None:
+            clock.tick(timedelta(seconds=90))
+
+        device.get_charge_history_page.side_effect = _slow_failure
         coordinator = await self._poll(device)
 
-        assert coordinator.charge_histories["device_1"].total is None
-        assert coordinator.charge_histories["device_1"].last_fetch_ok is False
-
-        device.get_charge_history.return_value = CHARGE_LOGS
-        await coordinator._async_update_data()
-
-        assert device.get_charge_history.await_args_list[-1].args == (HISTORY_START,)
-        assert coordinator.charge_histories["device_1"].total == 8.0
+        assert coordinator.charge_histories["device_1"].next_fetch == clock.now + CHARGE_LOGS_RETRY[0]
 
     async def test_unexpected_error_is_not_fatal(self, caplog: pytest.LogCaptureFixture) -> None:
-        """An unexpected error fetching the history doesn't fail the whole poll."""
+        """An unexpected error fetching the history doesn't fail the whole poll, and backs off."""
         device = _make_device()
-        device.get_charge_history.side_effect = RuntimeError("boom")
+        device.get_charge_history_page.side_effect = RuntimeError("boom")
 
         coordinator = await self._poll(device)
 
-        assert coordinator.charge_histories["device_1"].total is None
+        history = coordinator.charge_histories["device_1"]
+        assert history.total is None
+        assert history.failures == 1
         assert "Failed to fetch the charge history for Device: boom" in caplog.text
 
     async def test_counts_from_the_configured_start(self) -> None:
@@ -368,6 +464,34 @@ class TestChargeHistoryPolling:
         await coordinator._async_update_data()
 
         assert coordinator.charge_histories["device_1"].counted == 1.5
+
+    async def test_saved_sessions_are_restored(self) -> None:
+        """Sessions saved before a restart give totals straight away, and the next fetch is only recent ones."""
+        saved = ChargeHistory()
+        saved.merge(CHARGE_LOGS)
+        saved.loaded = True
+        device = _make_device()
+        client = MagicMock()
+        client.getDevices = AsyncMock(return_value=[device])
+        coordinator = _make_coordinator(client)
+        coordinator.config_entry.options = {}
+        coordinator._history_store.async_load = AsyncMock(return_value={"device_1": saved.as_dict()})
+
+        await coordinator.async_load_charge_histories()
+        assert coordinator.charge_histories["device_1"].total == 8.0
+
+        await coordinator._async_update_data()
+        device.get_charge_history_page.assert_awaited_once_with("2026-11-19T02:04:22.000Z", 0)
+        assert coordinator._charge_histories_to_save() == {"device_1": saved.as_dict()}
+
+    async def test_nothing_saved(self) -> None:
+        """Without saved sessions, the first poll loads them all."""
+        coordinator = _make_coordinator()
+        coordinator._history_store.async_load = AsyncMock(return_value=None)
+
+        await coordinator.async_load_charge_histories()
+
+        assert coordinator.charge_histories == {}
 
     @pytest.mark.parametrize(
         ("options", "expected"),
@@ -466,6 +590,7 @@ class TestAsyncSetupEntry:
         entry = _make_entry()
         mock_coordinator = MagicMock()
         mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+        mock_coordinator.async_load_charge_histories = AsyncMock()
         mock_coordinator.async_wait_for_live_status = AsyncMock()
         mock_coordinator.data = []
 
@@ -484,6 +609,7 @@ class TestAsyncSetupEntry:
         entry = _make_entry()
         mock_coordinator = MagicMock()
         mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+        mock_coordinator.async_load_charge_histories = AsyncMock()
         order = MagicMock()
         mock_coordinator.async_wait_for_live_status = AsyncMock(side_effect=lambda _timeout: order("wait"))
         mock_coordinator.async_update_device_registry.side_effect = lambda: order("registry")
@@ -504,6 +630,7 @@ class TestAsyncSetupEntry:
         entry = _make_entry()
         mock_coordinator = MagicMock()
         mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+        mock_coordinator.async_load_charge_histories = AsyncMock()
         mock_coordinator.async_wait_for_live_status = AsyncMock()
 
         with (
@@ -524,6 +651,7 @@ class TestAsyncSetupEntry:
         hass = _make_hass()
         mock_coordinator = MagicMock()
         mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+        mock_coordinator.async_load_charge_histories = AsyncMock()
         mock_coordinator.async_wait_for_live_status = AsyncMock()
 
         with (
@@ -562,6 +690,7 @@ class TestAsyncSetup:
         entry = _make_entry()
         mock_coordinator = MagicMock()
         mock_coordinator.async_config_entry_first_refresh = AsyncMock()
+        mock_coordinator.async_load_charge_histories = AsyncMock()
         mock_coordinator.async_wait_for_live_status = AsyncMock()
 
         with (
@@ -822,3 +951,14 @@ class TestResetRcmService:
 
         with pytest.raises(ServiceValidationError):
             await call_service(SERVICE_RCM_RESET, "missing")
+
+
+async def test_remove_entry_deletes_saved_charge_history() -> None:
+    """Removing the integration deletes its saved sessions."""
+    hass = _make_hass()
+    with patch("andersen_ev.Store") as store_cls:
+        store_cls.return_value.async_remove = AsyncMock()
+        await async_remove_entry(hass, _make_entry())
+
+    store_cls.assert_called_once_with(hass, 1, "andersen_ev.charge_history")
+    store_cls.return_value.async_remove.assert_awaited_once()

@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import time
+from time import monotonic
 
 import boto3
 import requests
@@ -59,6 +60,8 @@ class KonnectClient:
         self.device_key = None
         # Last response logged per call, so later polls only log what changed.
         self._last_logged: dict[str, dict] = {}
+        self._auth_failures = 0
+        self._auth_retry_at = 0.0
 
     async def authenticate_user(self):
         """Authenticate with AWS Cognito using SRP."""
@@ -135,6 +138,23 @@ class KonnectClient:
         return tokens, device_key
 
     async def refresh_token(self):
+        """Renew the id_token, backing off after failures.
+
+        Raises AndersenConnectionError without trying while waiting after a failure.
+        """
+        if (wait := self._auth_retry_at - monotonic()) > 0:
+            raise AndersenConnectionError(f"Sign-in failed recently, trying again in {int(wait)} s")
+        try:
+            await self._renew_token()
+        except Exception:
+            delay = const.AUTH_RETRY_DELAYS[min(self._auth_failures, len(const.AUTH_RETRY_DELAYS) - 1)]
+            self._auth_retry_at = monotonic() + delay
+            self._auth_failures += 1
+            raise
+        self._auth_failures = 0
+        self._auth_retry_at = 0.0
+
+    async def _renew_token(self):
         """Renew the id_token via REFRESH_TOKEN_AUTH (with DEVICE_KEY).
 
         Falls back to a full SRP login only if the refresh token is dead.
@@ -199,27 +219,14 @@ class KonnectClient:
         """Get list of devices from the API."""
         await self.ensure_valid_auth()
         devices = []
-
-        url = const.API_DEVICES_URL
-        _LOGGER.debug("Calling REST GET %s", url)
-
-        # Run blocking requests call in an executor to avoid blocking the event loop
-        response = await asyncio.get_event_loop().run_in_executor(
-            None,
-            lambda: requests.get(
-                url,
-                headers={"Authorization": f"Bearer {self.token}"},
-                timeout=30,
-            ),
-        )
+        response = await self.__get_devices_response()
+        if response.status_code == 401:
+            # Retried once only: a token the API keeps refusing would otherwise loop forever.
+            _LOGGER.debug("Token expired during REST getDevices request, refreshing")
+            await self.refresh_token()
+            response = await self.__get_devices_response()
 
         if response.status_code != 200:
-            if response.status_code == 401:
-                # Token expired during request, refresh and retry
-                _LOGGER.debug("Token expired during REST getDevices request, refreshing")
-                await self.refresh_token()
-                return await self.getDevices()
-
             _LOGGER.error(
                 "REST getDevices failed. Status Code: %s, Response: %s",
                 response.status_code,
@@ -295,6 +302,18 @@ class KonnectClient:
             _LOGGER.debug("REST %s (initial): %s", label, redacted)
         elif changes := find_changes(previous, redacted):
             _LOGGER.debug("REST %s: %s", label, format_changes(changes, show_old=False))
+
+    async def __get_devices_response(self) -> requests.Response:
+        _LOGGER.debug("Calling REST GET %s", const.API_DEVICES_URL)
+        # Run blocking requests call in an executor to avoid blocking the event loop
+        return await asyncio.get_event_loop().run_in_executor(
+            None,
+            lambda: requests.get(
+                const.API_DEVICES_URL,
+                headers={"Authorization": f"Bearer {self.token}"},
+                timeout=30,
+            ),
+        )
 
     async def __get_device_response(self, device_id: str) -> requests.Response:
         _LOGGER.debug("Calling REST GET %s?deviceId=%s", const.API_DEVICE_URL, device_id)

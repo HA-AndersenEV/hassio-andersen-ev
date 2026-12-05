@@ -20,6 +20,7 @@ from gql.transport.exceptions import (
 from graphql import build_schema
 
 from . import const
+from .exceptions import AndersenError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -122,6 +123,7 @@ class GraphQLClient:
             self._client = Client(
                 transport=transport,
                 fetch_schema_from_transport=False,
+                execute_timeout=const.GRAPHQL_EXECUTE_TIMEOUT,
             )
             self._session = await self._client.connect_async()
 
@@ -337,5 +339,5 @@ class GraphQLClient:
             _LOGGER.debug("Proactive token refresh triggered")
             await self._refresh_and_reconnect()
             _LOGGER.debug("Proactive token refresh completed successfully")
-        except (TransportServerError, TransportQueryError, OSError) as err:
+        except (TransportServerError, TransportQueryError, OSError, AndersenError) as err:
             _LOGGER.warning("Proactive token refresh failed: %s", err)
