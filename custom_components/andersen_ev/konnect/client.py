@@ -334,7 +334,7 @@ class KonnectClient:
             None,
             lambda: requests.get(
                 const.API_DEVICES_URL,
-                headers={"Authorization": f"Bearer {self.token}"},
+                headers={"Authorization": f"Bearer {self.token}", "User-Agent": const.USER_AGENT},
                 timeout=30,
             ),
         )
@@ -347,7 +347,7 @@ class KonnectClient:
                 lambda: requests.get(
                     const.API_DEVICE_URL,
                     params={"deviceId": device_id},
-                    headers={"Authorization": f"Bearer {self.token}"},
+                    headers={"Authorization": f"Bearer {self.token}", "User-Agent": const.USER_AGENT},
                     timeout=30,
                 ),
             )
@@ -361,7 +361,7 @@ class KonnectClient:
         # Run blocking requests call in an executor to avoid blocking the event loop
         try:
             response = await asyncio.get_event_loop().run_in_executor(
-                None, lambda: requests.post(url, json=body, timeout=30)
+                None, lambda: requests.post(url, json=body, headers={"User-Agent": const.USER_AGENT}, timeout=30)
             )
         except requests.RequestException as err:
             raise AndersenConnectionError(f"Username lookup failed: {err}") from err

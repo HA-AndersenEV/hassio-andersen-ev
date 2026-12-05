@@ -118,7 +118,7 @@ class GraphQLClient:
 
             transport = AIOHTTPTransport(
                 url=self.url,
-                headers={"Authorization": f"Bearer {self._token}"},
+                headers={"Authorization": f"Bearer {self._token}", "User-Agent": const.USER_AGENT},
             )
             self._client = Client(
                 transport=transport,

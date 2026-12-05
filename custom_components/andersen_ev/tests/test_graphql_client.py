@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from gql.transport.exceptions import TransportConnectionFailed, TransportQueryError, TransportServerError
 
-from andersen_ev.konnect.const import GRAPHQL_EXECUTE_TIMEOUT
+from andersen_ev.konnect.const import GRAPHQL_EXECUTE_TIMEOUT, USER_AGENT
 from andersen_ev.konnect.exceptions import AndersenConnectionError
 from andersen_ev.konnect.graphql_client import GraphQLClient, has_unauthenticated_error
 
@@ -340,7 +340,7 @@ class TestGraphQLClient:
 
     @pytest.mark.asyncio
     async def test_bearer_auth_in_transport(self):
-        """Test that Bearer token is set in AIOHTTPTransport headers."""
+        """Test that the Bearer token and User-Agent are set in AIOHTTPTransport headers."""
         mock_client, _ = self._make_mock_client(execute_return={})
 
         with patch(
@@ -357,6 +357,7 @@ class TestGraphQLClient:
             call_kwargs = mock_client_cls.call_args[1]
             transport = call_kwargs["transport"]
             assert transport.headers["Authorization"] == "Bearer my_token"
+            assert transport.headers["User-Agent"] == USER_AGENT
 
             await client.close()
 

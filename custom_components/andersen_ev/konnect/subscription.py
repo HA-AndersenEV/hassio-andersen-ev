@@ -125,6 +125,7 @@ class DeviceStatusSubscription:
             url=self.url,
             subprotocols=[WebsocketsProtocolTransportBase.APOLLO_SUBPROTOCOL],
             init_payload={"authToken": f"Bearer {self._token_provider()}"},
+            headers={"User-Agent": const.USER_AGENT},
             heartbeat=HEARTBEAT_SECONDS,
         )
         client = Client(transport=transport, fetch_schema_from_transport=False)
