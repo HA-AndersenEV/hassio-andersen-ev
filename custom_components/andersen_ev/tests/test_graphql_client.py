@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from gql.transport.exceptions import TransportConnectionFailed, TransportQueryError, TransportServerError
 
+from andersen_ev.konnect.const import GRAPHQL_EXECUTE_TIMEOUT
+from andersen_ev.konnect.exceptions import AndersenConnectionError
 from andersen_ev.konnect.graphql_client import GraphQLClient, has_unauthenticated_error
 
 
@@ -55,7 +57,7 @@ class TestGraphQLClient:
         with patch(
             "andersen_ev.konnect.graphql_client.Client",
             return_value=mock_client,
-        ):
+        ) as client_cls:
             client = GraphQLClient(
                 token="test_token",
                 token_refresh=self._dummy_refresh(),
@@ -70,6 +72,7 @@ class TestGraphQLClient:
         assert result is not None
         assert result["getDevice"]["id"] == "123"
         mock_session.execute.assert_called_once()
+        assert client_cls.call_args.kwargs["execute_timeout"] == GRAPHQL_EXECUTE_TIMEOUT
 
     @pytest.mark.asyncio
     async def test_execute_query_with_no_variables(self):
@@ -964,12 +967,19 @@ class TestProactiveRefreshScheduling:
             await client.close()
 
     @pytest.mark.asyncio
-    async def test_proactive_refresh_failure_is_logged_not_raised(self):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(OSError("network down"), id="network"),
+            pytest.param(AndersenConnectionError("Sign-in failed recently"), id="sign_in_backing_off"),
+        ],
+    )
+    async def test_proactive_refresh_failure_is_logged_not_raised(self, error: Exception) -> None:
         """_proactive_refresh() swallows and logs errors from the refresh callback."""
         mock_client, _ = self._make_mock_client(execute_return={})
 
         async def failing_refresh():
-            raise OSError("network down")
+            raise error
 
         with patch("andersen_ev.konnect.graphql_client.Client", return_value=mock_client):
             client = GraphQLClient(token="tok", token_refresh=failing_refresh)

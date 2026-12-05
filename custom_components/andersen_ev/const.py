@@ -25,6 +25,20 @@ SUBSCRIPTION_RETRY_MAX = 300  # seconds
 LIVE_STATUS_TIMEOUT = timedelta(minutes=5)
 # How long setup waits for the first subscription payload before creating entities anyway.
 LIVE_STATUS_SETUP_TIMEOUT = 5  # seconds
+# Charge logs only change when a session ends, which the subscription reports, so they're rarely polled.
+CHARGE_LOGS_INTERVAL = timedelta(minutes=30)
+# Wait after a session ends before fetching its charge log, giving Andersen time to write it.
+CHARGE_LOGS_AFTER_SESSION = timedelta(minutes=2)
+# Waits before retrying failed charge log fetches, longest repeated.
+CHARGE_LOGS_RETRY = (
+    timedelta(minutes=1),
+    timedelta(minutes=2),
+    timedelta(minutes=5),
+    timedelta(minutes=15),
+    timedelta(hours=1),
+)
+# Pause between charge history pages, to spread out the first load's requests.
+CHARGE_HISTORY_PAGE_DELAY = 2  # seconds
 
 # Converts charge current to power, as the Konnect+ app does (32 A gives 7.2 kW).
 KW_PER_AMP = 0.225

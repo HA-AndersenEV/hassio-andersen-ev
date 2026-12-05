@@ -4,6 +4,7 @@ import logging
 import re
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
+from time import monotonic
 from typing import Any
 
 from gql import Client, GraphQLRequest, gql
@@ -78,23 +79,23 @@ class DeviceStatusSubscription:
         """Yield each deviceStatusUpdated payload until the connection ends.
 
         The first payload arrives straight after subscribing and holds every field.
-        A refused token is refreshed and retried once, then raises AndersenAuthError.
+        A refused token is refreshed and retried, but refused again within SUBSCRIPTION_STABLE_AFTER
+        of refreshing raises AndersenAuthError, so a token that keeps being refused can't loop.
         Any other failure raises AndersenSubscriptionError. Returns if the server
         ends the subscription. A restart() reconnects without ending the iteration.
         """
-        refreshed = False
+        refreshed_at: float | None = None
         while True:
             try:
                 async with aclosing(self._stream()) as stream:
                     async for payload in stream:
-                        refreshed = False
                         yield payload
             except _AuthRefused as err:
-                if refreshed:
+                if refreshed_at is not None and monotonic() - refreshed_at < const.SUBSCRIPTION_STABLE_AFTER:
                     raise AndersenAuthError(f"Subscription refused the refreshed token: {err}") from err
                 _LOGGER.debug("Subscription refused the token for %s, refreshing and retrying", self.device_id)
                 await self._token_refresh()
-                refreshed = True
+                refreshed_at = monotonic()
                 continue
             except AndersenSubscriptionError:
                 if not self._take_restart_request():

@@ -3,6 +3,8 @@
 import asyncio
 import logging
 from datetime import datetime, timedelta
+from time import monotonic
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
@@ -13,12 +15,15 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
 from .charge_history import ChargeHistory, parse_time
+from .charge_status import CHARGING, EVSE_STATES
 from .const import (
+    CHARGE_HISTORY_PAGE_DELAY,
     CONF_LIFETIME_ENERGY_FROM,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
@@ -30,6 +35,7 @@ from .const import (
 from .entity import DEVICE_INFO_FIELDS, device_info_from_status
 from .konnect.changes import format_changes
 from .konnect.client import KonnectClient
+from .konnect.const import CHARGE_HISTORY_PAGE_SIZE, SUBSCRIPTION_STABLE_AFTER
 from .konnect.device import KonnectDevice
 from .konnect.exceptions import AndersenApiError, AndersenAuthError, AndersenError
 from .services import async_setup_services
@@ -41,6 +47,11 @@ PLATFORMS = [Platform.BUTTON, Platform.LOCK, Platform.NUMBER, Platform.SENSOR, P
 type AndersenEvConfigEntry = ConfigEntry[AndersenEvCoordinator]
 
 _LOGGER = logging.getLogger(__name__)
+
+STORAGE_VERSION = 1
+STORAGE_KEY = f"{DOMAIN}.charge_history"
+# Saving waits this long so the pages of a first load are written together.
+STORAGE_SAVE_DELAY = 30  # seconds
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -112,6 +123,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: AndersenEvConfigEntry) -
     client = KonnectClient(email, password)
 
     coordinator = AndersenEvCoordinator(hass, entry, client)
+    # Saved sessions spare Andersen's API a full history load on every restart.
+    await coordinator.async_load_charge_histories()
 
     # Fetch initial data so we have data when entities subscribe
     await coordinator.async_config_entry_first_refresh()
@@ -128,6 +141,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: AndersenEvConfigEntry) -
     # Covers a payload that arrived after the wait but before the devices were registered.
     coordinator.async_update_device_registry()
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, _entry: AndersenEvConfigEntry) -> None:
+    """Remove the saved charge history when the integration is removed."""
+    await Store(hass, STORAGE_VERSION, STORAGE_KEY).async_remove()
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: AndersenEvConfigEntry) -> bool:
@@ -158,16 +176,30 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
         self.client = client
         self.devices: list[KonnectDevice] = []
         self._rest_failing: set[str] = set()
+        self._devices_failing = False
         self._subscription_tasks: dict[str, asyncio.Task[None]] = {}
         self._subscription_failing: set[str] = set()
         self._live_status_received: dict[str, asyncio.Event] = {}
         self._live_timeout_unsubs: dict[str, CALLBACK_TYPE] = {}
         self.charge_histories: dict[str, ChargeHistory] = {}
+        self._history_store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
 
     @property
     def lifetime_energy_from(self) -> datetime | None:
         """Return when Lifetime Energy counts from, or None to count every session."""
         return parse_time(self.config_entry.options.get(CONF_LIFETIME_ENERGY_FROM))
+
+    async def async_load_charge_histories(self) -> None:
+        """Restore the charge sessions saved before a restart."""
+        if not (data := await self._history_store.async_load()):
+            return
+        for device_id, history in data.items():
+            self.charge_histories[device_id] = restored = ChargeHistory.from_dict(history)
+            restored.recalculate({}, self.lifetime_energy_from)
+
+    @callback
+    def _charge_histories_to_save(self) -> dict[str, Any]:
+        return {device_id: history.as_dict() for device_id, history in self.charge_histories.items()}
 
     async def _async_update_data(self) -> list[KonnectDevice]:
         """Fetch data from API endpoint."""
@@ -185,16 +217,17 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
                 translation_key="api_shape_changed",
             )
             if self.devices:
-                _LOGGER.warning("API error, using cached device data: %s", err)
-                return self.devices
+                return self._use_cached_devices(err)
             raise UpdateFailed(f"Error communicating with Andersen EV API: {err}") from err
         except AndersenError as err:
             if self.devices:
-                _LOGGER.warning("API error, using cached device data: %s", err)
-                return self.devices
+                return self._use_cached_devices(err)
             raise UpdateFailed(f"Error communicating with Andersen EV API: {err}") from err
 
         ir.async_delete_issue(self.hass, DOMAIN, "api_shape_changed")
+        if self._devices_failing:
+            _LOGGER.info("Device list from the Andersen EV API is available again")
+            self._devices_failing = False
 
         if not devices:
             if self.devices:
@@ -225,14 +258,18 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
                 device.user_lock,
             )
             await self._update_user_device(device)
-
-            try:
-                await device.get_last_charge()
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.warning("Failed to fetch last charge for %s: %s", device.friendly_name, err)
-            await self._update_charge_history(device)
+            await self._update_charge_logs(device)
 
         self.async_start_subscriptions()
+        return self.devices
+
+    def _use_cached_devices(self, err: AndersenError) -> list[KonnectDevice]:
+        """Keep the cached devices through a failed poll, warning only on the first failure in a row."""
+        if self._devices_failing:
+            _LOGGER.debug("API error, still using cached device data: %s", err)
+        else:
+            _LOGGER.warning("API error, using cached device data: %s", err)
+            self._devices_failing = True
         return self.devices
 
     @callback
@@ -290,10 +327,10 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
         try:
             while True:
                 reason: object = "the server ended the subscription"
+                started = monotonic()
                 try:
                     async for payload in device.subscription.updates():
                         self._handle_subscription_payload(device, payload)
-                        retry_delay = SUBSCRIPTION_RETRY_MIN
                 except AndersenAuthError as err:
                     # Retrying with credentials that are refused would only repeat the failure.
                     self._mark_disconnected(device)
@@ -312,6 +349,10 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
                     if device.device_id not in self._subscription_failing:
                         _LOGGER.exception("Unexpected error in live status subscription for %s", device.friendly_name)
                     reason = err
+                # Only a connection that stayed up resets the backoff, so one that drops straight after
+                # its first payload can't reconnect every few seconds.
+                if monotonic() - started >= SUBSCRIPTION_STABLE_AFTER:
+                    retry_delay = SUBSCRIPTION_RETRY_MIN
                 self._mark_subscription_lost(device, reason, retry_delay)
                 await asyncio.sleep(retry_delay)
                 retry_delay = min(retry_delay * 2, SUBSCRIPTION_RETRY_MAX)
@@ -342,6 +383,8 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
             return
         device.update_solar_status_from_device_status(device.live_status)
         if history := self.charge_histories.get(device.device_id):
+            if "evseState" in changes and EVSE_STATES.get(changes["evseState"][0]) == CHARGING:
+                history.session_ended(dt_util.utcnow())
             history.recalculate(device.live_status, self.lifetime_energy_from)
         if not changes.keys().isdisjoint(DEVICE_INFO_FIELDS):
             self._update_device_registry_entry(device)
@@ -403,18 +446,43 @@ class AndersenEvCoordinator(DataUpdateCoordinator[list[KonnectDevice]]):  # pyli
             self.hass, LIVE_STATUS_TIMEOUT.total_seconds(), _timed_out
         )
 
-    async def _update_charge_history(self, device: KonnectDevice) -> None:
-        """Fetch the device's charge sessions since the newest one known, and work out its energy totals."""
+    async def _update_charge_logs(self, device: KonnectDevice) -> None:
+        """Fetch the device's last charge and new charge sessions when due, and work out its energy totals."""
         history = self.charge_histories.setdefault(device.device_id, ChargeHistory())
+        now = dt_util.utcnow()
+        if not history.fetch_due(now):
+            return
         try:
-            logs = await device.get_charge_history(history.date_from)
+            await device.get_last_charge()
+        except Exception as err:  # noqa: BLE001  # pylint: disable=broad-exception-caught
+            _LOGGER.warning("Failed to fetch last charge for %s: %s", device.friendly_name, err)
+        try:
+            ok = await self._fetch_charge_history(device, history)
         except Exception as err:  # noqa: BLE001  # pylint: disable=broad-exception-caught
             _LOGGER.warning("Failed to fetch the charge history for %s: %s", device.friendly_name, err)
-            logs = None
-        if logs is not None:
-            history.merge(logs)
-        history.last_fetch_ok = logs is not None
+            ok = False
+        history.fetch_done(now, ok)
+        if not ok:
+            _LOGGER.debug("Retrying the charge logs for %s at %s", device.friendly_name, history.next_fetch)
         history.recalculate(device.live_status, self.lifetime_energy_from)
+        self._history_store.async_delay_save(self._charge_histories_to_save, STORAGE_SAVE_DELAY)
+
+    async def _fetch_charge_history(self, device: KonnectDevice, history: ChargeHistory) -> bool:
+        """Fetch the sessions since the newest known, or carry on the first load; return whether it finished.
+
+        Each page is kept as it arrives, so a failure part way through doesn't lose the pages before it.
+        """
+        date_from, offset = history.fetch_start()
+        while True:
+            if (page := await device.get_charge_history_page(date_from, offset)) is None:
+                return False
+            history.merge(page)
+            if len(page) < CHARGE_HISTORY_PAGE_SIZE:
+                history.loaded = True
+                return True
+            offset += len(page)
+            self._history_store.async_delay_save(self._charge_histories_to_save, STORAGE_SAVE_DELAY)
+            await asyncio.sleep(CHARGE_HISTORY_PAGE_DELAY)
 
     async def _update_user_device(self, device: KonnectDevice) -> None:
         """Refresh the device's REST data, keeping the cached copy if the call fails."""

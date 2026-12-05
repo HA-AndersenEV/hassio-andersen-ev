@@ -135,7 +135,8 @@ See [Features](#features) above, [ENTITIES.md](ENTITIES.md) for the full entity 
 ## How data is updated
 
 Charger status is pushed to Home Assistant within seconds, and a change you make shows once the
-charger confirms it. The last-session energy and cost sensors are polled every minute. See
+charger confirms it. The last-session energy and cost sensors update shortly after charging stops,
+and are checked every 30 minutes. See
 [DATA_UPDATES.md](DATA_UPDATES.md) for the details, including what happens if the connection
 drops.
 

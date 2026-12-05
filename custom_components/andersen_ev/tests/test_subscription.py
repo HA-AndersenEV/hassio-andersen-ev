@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import AsyncIterator
+from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -148,18 +149,37 @@ async def test_auth_error_after_refresh_raises(subscription: DeviceStatusSubscri
     tokens.refresh.assert_awaited_once()
 
 
-async def test_refresh_allowed_again_after_a_payload(subscription: DeviceStatusSubscription, tokens: _Tokens) -> None:
-    """Each payload received resets the single retry, so a later expiry is refreshed too."""
+@pytest.mark.parametrize(
+    ("second_refusal_after", "refreshes", "expectation"),
+    [
+        pytest.param(const.SUBSCRIPTION_STABLE_AFTER, 2, nullcontext(), id="token_expired_again_later"),
+        pytest.param(
+            const.SUBSCRIPTION_STABLE_AFTER - 1, 1, pytest.raises(AndersenAuthError), id="refused_again_straight_after"
+        ),
+    ],
+)
+async def test_refresh_allowed_again_only_after_a_while(
+    subscription: DeviceStatusSubscription,
+    tokens: _Tokens,
+    second_refusal_after: int,
+    refreshes: int,
+    expectation: AbstractContextManager[Any],
+) -> None:
+    """A later expiry is refreshed again, but a refreshed token refused straight away needs signing in again."""
     clients = [
         _mock_client(_payload(1), UNAUTHENTICATED),
         _mock_client(_payload(2), UNAUTHENTICATED),
         _mock_client(_payload(3)),
     ]
-    with patch("andersen_ev.konnect.subscription.Client", side_effect=clients):
-        payloads = await _collect(subscription)
+    # When the first refresh happens, then when the second refusal arrives.
+    with (
+        patch("andersen_ev.konnect.subscription.Client", side_effect=clients),
+        patch("andersen_ev.konnect.subscription.monotonic", side_effect=[0, second_refusal_after, 100]),
+        expectation,
+    ):
+        await _collect(subscription)
 
-    assert [payload["evseState"] for payload in payloads] == [1, 2, 3]
-    assert tokens.refresh.await_count == 2
+    assert tokens.refresh.await_count == refreshes
 
 
 @pytest.mark.parametrize(
