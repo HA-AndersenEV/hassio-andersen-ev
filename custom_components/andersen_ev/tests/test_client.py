@@ -787,6 +787,8 @@ class TestSignInErrors:
                 id="unreadable_response",
             ),
             pytest.param(requests.ConnectionError("no route"), AndersenConnectionError, id="network"),
+            pytest.param(_json_response(200, None), AndersenConnectionError, id="null_body"),
+            pytest.param(_json_response(200, []), AndersenConnectionError, id="list_body"),
         ],
     )
     async def test_username_lookup(self, response: MagicMock | Exception, expected: type[Exception]) -> None:

@@ -376,7 +376,9 @@ class KonnectClient:
             response_body = response.json()
         except ValueError as err:
             raise AndersenConnectionError("Username lookup returned an unreadable response") from err
-        if not isinstance(response_body, dict) or "username" not in response_body:
+        if not isinstance(response_body, dict):
+            raise AndersenConnectionError("Username lookup returned an unexpected response")
+        if "username" not in response_body:
             raise AndersenAuthError("Incorrect email address")
 
         return response_body["username"]
