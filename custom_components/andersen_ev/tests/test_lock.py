@@ -9,6 +9,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
 from andersen_ev.lock import COMMAND_CONFIRM_TIMEOUT, AndersenEvLock, async_setup_entry
+from andersen_ev.tests.common import device_info_dict
 
 # Disconnected for longer than LIVE_STATUS_TIMEOUT, so live entities are unavailable.
 DISCONNECTED_LONG_AGO = dt_util.utcnow() - timedelta(minutes=6)
@@ -154,9 +155,9 @@ class TestInit:
         assert lock._attr_unique_id == "device_1_lock"
         assert lock._attr_translation_key == "lock"
         assert lock._attr_has_entity_name is True
-        assert lock._attr_device_info["name"] == "My Charger"
-        assert lock._attr_device_info["manufacturer"] == "Andersen EV"
-        assert lock._attr_device_info["serial_number"] == "device_1"
+        assert device_info_dict(lock._attr_device_info)["name"] == "My Charger"
+        assert device_info_dict(lock._attr_device_info)["manufacturer"] == "Andersen EV"
+        assert device_info_dict(lock._attr_device_info)["serial_number"] == "device_1"
 
 
 class TestUpdateDeviceInfoFromStatus:
@@ -168,7 +169,7 @@ class TestUpdateDeviceInfoFromStatus:
 
         lock = AndersenEvLock(coordinator, device)
 
-        assert lock._attr_device_info["model"] == "A2"
+        assert device_info_dict(lock._attr_device_info)["model"] == "A2"
 
     def test_integer_product_id_rendered_as_string(self):
         device = _make_device(live_status={"sysProductId": 99})
@@ -176,7 +177,7 @@ class TestUpdateDeviceInfoFromStatus:
 
         lock = AndersenEvLock(coordinator, device)
 
-        assert lock._attr_device_info["model"] == "99"
+        assert device_info_dict(lock._attr_device_info)["model"] == "99"
 
     def test_hw_fw_and_serial_populated(self):
         device = _make_device(live_status={"sysHwVersion": "4", "sysFwVersion": "314", "konnectSerial": "1234567890"})
@@ -184,9 +185,9 @@ class TestUpdateDeviceInfoFromStatus:
 
         lock = AndersenEvLock(coordinator, device)
 
-        assert lock._attr_device_info["hw_version"] == "4"
-        assert lock._attr_device_info["sw_version"] == "314"
-        assert lock._attr_device_info["serial_number"] == "1234567890"
+        assert device_info_dict(lock._attr_device_info)["hw_version"] == "4"
+        assert device_info_dict(lock._attr_device_info)["sw_version"] == "314"
+        assert device_info_dict(lock._attr_device_info)["serial_number"] == "1234567890"
 
     def test_no_status_keeps_default_device_info(self):
         device = _make_device(live_status=None)
@@ -194,10 +195,10 @@ class TestUpdateDeviceInfoFromStatus:
 
         lock = AndersenEvLock(coordinator, device)
 
-        assert "model" not in lock._attr_device_info
-        assert "hw_version" not in lock._attr_device_info
-        assert "sw_version" not in lock._attr_device_info
-        assert lock._attr_device_info["serial_number"] == device.device_id
+        assert "model" not in device_info_dict(lock._attr_device_info)
+        assert "hw_version" not in device_info_dict(lock._attr_device_info)
+        assert "sw_version" not in device_info_dict(lock._attr_device_info)
+        assert device_info_dict(lock._attr_device_info)["serial_number"] == device.device_id
 
 
 class TestAvailable:

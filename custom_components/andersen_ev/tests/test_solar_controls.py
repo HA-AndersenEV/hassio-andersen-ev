@@ -22,6 +22,7 @@ from andersen_ev.switch import (
     AndersenEvSolarChargeAlwaysSwitch,
     AndersenEvSolarChargeOutsideScheduleSwitch,
 )
+from andersen_ev.tests.common import device_info_dict
 
 
 @pytest.fixture
@@ -453,7 +454,7 @@ def test_solar_entity_name_comes_from_translation(
 
     assert entity.has_entity_name is True
     assert entity.translation_key == translation_key
-    assert entity.device_info["name"] == "Test Charger"
+    assert device_info_dict(entity.device_info)["name"] == "Test Charger"
 
 
 @pytest.mark.parametrize("entity_class", SOLAR_ENTITY_CLASSES)

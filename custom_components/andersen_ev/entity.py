@@ -82,4 +82,9 @@ class AndersenEvDeviceInfoMixin:
         """Update model, hardware/firmware version and serial number from device status."""
         assert self._attr_device_info is not None, "_attr_device_info must be set before this call"
         device_info = cast(DeviceInfo, self._attr_device_info)
-        device_info.update(device_info_from_status(self._device.live_status))
+        info = device_info_from_status(self._device.live_status)
+        if isinstance(device_info, dict):
+            device_info.update(info)
+        else:
+            for key, value in info.items():
+                setattr(device_info, key, value)
