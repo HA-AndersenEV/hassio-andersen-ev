@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.2](https://github.com/HA-AndersenEV/hassio-andersen-ev/compare/v0.18.1...v0.18.2) (2026-12-23)
+
+
+### Bug Fixes
+
+* set device info fields instead of calling update() ([#177](https://github.com/HA-AndersenEV/hassio-andersen-ev/issues/177)) ([7ff38c4](https://github.com/HA-AndersenEV/hassio-andersen-ev/commit/7ff38c47ddceb722f592597651dc2dc47acb3a88))
+
 ## [0.18.1](https://github.com/HA-AndersenEV/hassio-andersen-ev/compare/v0.18.0...v0.18.1) (2026-12-05)
 
 
