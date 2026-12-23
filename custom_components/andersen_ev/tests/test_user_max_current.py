@@ -14,6 +14,7 @@ from homeassistant.util import dt as dt_util
 from andersen_ev.konnect.device import KonnectDevice
 from andersen_ev.konnect.exceptions import AndersenConnectionError
 from andersen_ev.number import AndersenEvUserMaxCurrentNumber, AndersenEvUserMaxPowerNumber
+from andersen_ev.tests.common import device_info_dict
 from andersen_ev.user_max_current import (
     allowed_user_max_amps,
     nearest_allowed_amps,
@@ -355,7 +356,7 @@ def test_entity_description(
     assert entity.native_unit_of_measurement == unit
     assert entity.entity_registry_enabled_default is enabled_default
     assert entity.entity_category is None
-    assert entity.device_info["identifiers"] == {("andersen_ev", "test_device_123")}
+    assert device_info_dict(entity.device_info)["identifiers"] == {("andersen_ev", "test_device_123")}
 
 
 @pytest.mark.parametrize("entity_class", [AndersenEvUserMaxCurrentNumber, AndersenEvUserMaxPowerNumber])

@@ -25,6 +25,7 @@ from andersen_ev.sensor import (
     _build_entities_for_device,
     async_setup_entry,
 )
+from andersen_ev.tests.common import device_info_dict
 
 # Disconnected for longer than LIVE_STATUS_TIMEOUT, so live entities are unavailable.
 DISCONNECTED_LONG_AGO = dt_util.utcnow() - timedelta(minutes=6)
@@ -180,7 +181,7 @@ class TestBaseSensorInit:
 
         assert sensor._attr_unique_id == "device_1_energy"
         assert sensor._attr_translation_key == "energy"
-        assert sensor._attr_device_info["name"] == "My Charger"
+        assert device_info_dict(sensor._attr_device_info)["name"] == "My Charger"
         assert sensor._attr_has_entity_name is True
 
 
@@ -193,7 +194,7 @@ class TestBaseSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvEnergySensor(coordinator, device, "energy", "chargeEnergyTotal")
 
-        assert sensor._attr_device_info["model"] == "A2"
+        assert device_info_dict(sensor._attr_device_info)["model"] == "A2"
 
     def test_integer_product_id_rendered_as_string(self):
         device = _make_device(live_status={"sysProductId": 99})
@@ -201,7 +202,7 @@ class TestBaseSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvEnergySensor(coordinator, device, "energy", "chargeEnergyTotal")
 
-        assert sensor._attr_device_info["model"] == "99"
+        assert device_info_dict(sensor._attr_device_info)["model"] == "99"
 
     def test_hw_fw_and_serial_populated(self):
         device = _make_device(live_status={"sysHwVersion": "4", "sysFwVersion": "314", "konnectSerial": "1234567890"})
@@ -209,9 +210,9 @@ class TestBaseSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvEnergySensor(coordinator, device, "energy", "chargeEnergyTotal")
 
-        assert sensor._attr_device_info["hw_version"] == "4"
-        assert sensor._attr_device_info["sw_version"] == "314"
-        assert sensor._attr_device_info["serial_number"] == "1234567890"
+        assert device_info_dict(sensor._attr_device_info)["hw_version"] == "4"
+        assert device_info_dict(sensor._attr_device_info)["sw_version"] == "314"
+        assert device_info_dict(sensor._attr_device_info)["serial_number"] == "1234567890"
 
     def test_no_status_keeps_default_device_info(self):
         device = _make_device(live_status=None)
@@ -219,10 +220,10 @@ class TestBaseSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvEnergySensor(coordinator, device, "energy", "chargeEnergyTotal")
 
-        assert "model" not in sensor._attr_device_info
-        assert "hw_version" not in sensor._attr_device_info
-        assert "sw_version" not in sensor._attr_device_info
-        assert sensor._attr_device_info["serial_number"] == device.device_id
+        assert "model" not in device_info_dict(sensor._attr_device_info)
+        assert "hw_version" not in device_info_dict(sensor._attr_device_info)
+        assert "sw_version" not in device_info_dict(sensor._attr_device_info)
+        assert device_info_dict(sensor._attr_device_info)["serial_number"] == device.device_id
 
 
 class TestBaseSensorAvailable:
@@ -495,7 +496,7 @@ class TestConnectorSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvConnectorSensor(coordinator, device)
 
-        assert sensor._attr_device_info["model"] == "A2"
+        assert device_info_dict(sensor._attr_device_info)["model"] == "A2"
 
     def test_integer_product_id_rendered_as_string(self):
         device = _make_device(live_status={"sysProductId": 99})
@@ -503,7 +504,7 @@ class TestConnectorSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvConnectorSensor(coordinator, device)
 
-        assert sensor._attr_device_info["model"] == "99"
+        assert device_info_dict(sensor._attr_device_info)["model"] == "99"
 
     def test_hw_fw_and_serial_populated(self):
         device = _make_device(live_status={"sysHwVersion": "4", "sysFwVersion": "314", "konnectSerial": "1234567890"})
@@ -511,9 +512,9 @@ class TestConnectorSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvConnectorSensor(coordinator, device)
 
-        assert sensor._attr_device_info["hw_version"] == "4"
-        assert sensor._attr_device_info["sw_version"] == "314"
-        assert sensor._attr_device_info["serial_number"] == "1234567890"
+        assert device_info_dict(sensor._attr_device_info)["hw_version"] == "4"
+        assert device_info_dict(sensor._attr_device_info)["sw_version"] == "314"
+        assert device_info_dict(sensor._attr_device_info)["serial_number"] == "1234567890"
 
     def test_no_status_keeps_default_device_info(self):
         device = _make_device(live_status=None)
@@ -521,10 +522,10 @@ class TestConnectorSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvConnectorSensor(coordinator, device)
 
-        assert "model" not in sensor._attr_device_info
-        assert "hw_version" not in sensor._attr_device_info
-        assert "sw_version" not in sensor._attr_device_info
-        assert sensor._attr_device_info["serial_number"] == device.device_id
+        assert "model" not in device_info_dict(sensor._attr_device_info)
+        assert "hw_version" not in device_info_dict(sensor._attr_device_info)
+        assert "sw_version" not in device_info_dict(sensor._attr_device_info)
+        assert device_info_dict(sensor._attr_device_info)["serial_number"] == device.device_id
 
 
 class TestConnectorSensorAvailable:
@@ -669,7 +670,7 @@ class TestChargeStatusSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvChargeStatusSensor(coordinator, device, "charge_power", "chargePower")
 
-        assert sensor._attr_device_info["model"] == "A2"
+        assert device_info_dict(sensor._attr_device_info)["model"] == "A2"
 
     def test_integer_product_id_rendered_as_string(self):
         device = _make_device(live_status={"sysProductId": 99})
@@ -677,7 +678,7 @@ class TestChargeStatusSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvChargeStatusSensor(coordinator, device, "charge_power", "chargePower")
 
-        assert sensor._attr_device_info["model"] == "99"
+        assert device_info_dict(sensor._attr_device_info)["model"] == "99"
 
     def test_hw_fw_and_serial_populated(self):
         device = _make_device(live_status={"sysHwVersion": "4", "sysFwVersion": "314", "konnectSerial": "1234567890"})
@@ -685,9 +686,9 @@ class TestChargeStatusSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvChargeStatusSensor(coordinator, device, "charge_power", "chargePower")
 
-        assert sensor._attr_device_info["hw_version"] == "4"
-        assert sensor._attr_device_info["sw_version"] == "314"
-        assert sensor._attr_device_info["serial_number"] == "1234567890"
+        assert device_info_dict(sensor._attr_device_info)["hw_version"] == "4"
+        assert device_info_dict(sensor._attr_device_info)["sw_version"] == "314"
+        assert device_info_dict(sensor._attr_device_info)["serial_number"] == "1234567890"
 
     def test_no_status_keeps_default_device_info(self):
         device = _make_device(live_status=None)
@@ -695,10 +696,10 @@ class TestChargeStatusSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvChargeStatusSensor(coordinator, device, "charge_power", "chargePower")
 
-        assert "model" not in sensor._attr_device_info
-        assert "hw_version" not in sensor._attr_device_info
-        assert "sw_version" not in sensor._attr_device_info
-        assert sensor._attr_device_info["serial_number"] == device.device_id
+        assert "model" not in device_info_dict(sensor._attr_device_info)
+        assert "hw_version" not in device_info_dict(sensor._attr_device_info)
+        assert "sw_version" not in device_info_dict(sensor._attr_device_info)
+        assert device_info_dict(sensor._attr_device_info)["serial_number"] == device.device_id
 
 
 class TestChargeStatusSensorAvailable:
@@ -990,7 +991,7 @@ class TestLiveSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvLiveSensor(coordinator, device, "sys_grid_power", "sysGridPower")
 
-        assert sensor._attr_device_info["model"] == "A2"
+        assert device_info_dict(sensor._attr_device_info)["model"] == "A2"
 
     def test_integer_product_id_rendered_as_string(self):
         device = _make_device(live_status={"sysProductId": 99})
@@ -998,7 +999,7 @@ class TestLiveSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvLiveSensor(coordinator, device, "sys_grid_power", "sysGridPower")
 
-        assert sensor._attr_device_info["model"] == "99"
+        assert device_info_dict(sensor._attr_device_info)["model"] == "99"
 
     def test_hw_fw_and_serial_populated(self):
         device = _make_device(live_status={"sysHwVersion": "4", "sysFwVersion": "314", "konnectSerial": "1234567890"})
@@ -1006,9 +1007,9 @@ class TestLiveSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvLiveSensor(coordinator, device, "sys_grid_power", "sysGridPower")
 
-        assert sensor._attr_device_info["hw_version"] == "4"
-        assert sensor._attr_device_info["sw_version"] == "314"
-        assert sensor._attr_device_info["serial_number"] == "1234567890"
+        assert device_info_dict(sensor._attr_device_info)["hw_version"] == "4"
+        assert device_info_dict(sensor._attr_device_info)["sw_version"] == "314"
+        assert device_info_dict(sensor._attr_device_info)["serial_number"] == "1234567890"
 
     def test_no_status_keeps_default_device_info(self):
         device = _make_device(live_status=None)
@@ -1016,10 +1017,10 @@ class TestLiveSensorUpdateDeviceInfoFromStatus:
 
         sensor = AndersenEvLiveSensor(coordinator, device, "sys_grid_power", "sysGridPower")
 
-        assert "model" not in sensor._attr_device_info
-        assert "hw_version" not in sensor._attr_device_info
-        assert "sw_version" not in sensor._attr_device_info
-        assert sensor._attr_device_info["serial_number"] == device.device_id
+        assert "model" not in device_info_dict(sensor._attr_device_info)
+        assert "hw_version" not in device_info_dict(sensor._attr_device_info)
+        assert "sw_version" not in device_info_dict(sensor._attr_device_info)
+        assert device_info_dict(sensor._attr_device_info)["serial_number"] == device.device_id
 
 
 class TestLiveSensorInit:

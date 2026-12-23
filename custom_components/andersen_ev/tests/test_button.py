@@ -8,6 +8,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.util import dt as dt_util
 
 from andersen_ev.button import BUTTONS, AndersenEvButton, async_setup_entry
+from andersen_ev.tests.common import device_info_dict
 
 CHARGE_NOW, STOP_CHARGING = BUTTONS
 
@@ -83,7 +84,7 @@ def test_device_name_excludes_device_id():
 
     button = AndersenEvButton(_make_coordinator([device]), device, CHARGE_NOW)
 
-    assert button.device_info["name"] == "My Charger"
+    assert device_info_dict(button.device_info)["name"] == "My Charger"
 
 
 class TestAvailability:

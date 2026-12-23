@@ -8,6 +8,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.util import dt as dt_util
 
 from andersen_ev.entity import AndersenEvDeviceInfoMixin, live_status_available
+from andersen_ev.tests.common import device_info_dict
 
 
 class _StubEntity(AndersenEvDeviceInfoMixin):
@@ -33,8 +34,8 @@ class TestUpdateDeviceInfoFromStatus:
 
         entity._update_device_info_from_status()
 
-        assert entity._attr_device_info["model"] == "A2"
-        assert entity._attr_device_info["model_id"] == "30"
+        assert device_info_dict(entity._attr_device_info)["model"] == "A2"
+        assert device_info_dict(entity._attr_device_info)["model_id"] == "30"
 
     def test_unknown_product_id_falls_back_to_the_product_name(self):
         """A charger we have never seen still gets a readable model, not a bare number."""
@@ -42,24 +43,24 @@ class TestUpdateDeviceInfoFromStatus:
 
         entity._update_device_info_from_status()
 
-        assert entity._attr_device_info["model"] == "Newquay"
-        assert entity._attr_device_info["model_id"] == "99"
+        assert device_info_dict(entity._attr_device_info)["model"] == "Newquay"
+        assert device_info_dict(entity._attr_device_info)["model_id"] == "99"
 
     def test_product_name_without_a_product_id_leaves_model_id_unset(self):
         entity = _StubEntity(_make_device(live_status={"sysProductName": "Newquay"}))
 
         entity._update_device_info_from_status()
 
-        assert entity._attr_device_info["model"] == "Newquay"
-        assert "model_id" not in entity._attr_device_info
+        assert device_info_dict(entity._attr_device_info)["model"] == "Newquay"
+        assert "model_id" not in device_info_dict(entity._attr_device_info)
 
     def test_integer_product_id_rendered_as_string(self):
         entity = _StubEntity(_make_device(live_status={"sysProductId": 99}))
 
         entity._update_device_info_from_status()
 
-        assert entity._attr_device_info["model"] == "99"
-        assert entity._attr_device_info["model_id"] == "99"
+        assert device_info_dict(entity._attr_device_info)["model"] == "99"
+        assert device_info_dict(entity._attr_device_info)["model_id"] == "99"
 
     def test_hw_fw_and_serial_populated(self):
         entity = _StubEntity(
@@ -74,9 +75,9 @@ class TestUpdateDeviceInfoFromStatus:
 
         entity._update_device_info_from_status()
 
-        assert entity._attr_device_info["hw_version"] == "4"
-        assert entity._attr_device_info["sw_version"] == "314"
-        assert entity._attr_device_info["serial_number"] == "1234567890"
+        assert device_info_dict(entity._attr_device_info)["hw_version"] == "4"
+        assert device_info_dict(entity._attr_device_info)["sw_version"] == "314"
+        assert device_info_dict(entity._attr_device_info)["serial_number"] == "1234567890"
 
     def test_null_fields_are_ignored(self):
         """Nullable GraphQL fields arrive as present-but-null, which must not become "None"."""
@@ -95,10 +96,10 @@ class TestUpdateDeviceInfoFromStatus:
         entity._update_device_info_from_status()
 
         # A null product name must fall through to the product id rather than block it.
-        assert entity._attr_device_info["model"] == "99"
-        assert "hw_version" not in entity._attr_device_info
-        assert "sw_version" not in entity._attr_device_info
-        assert entity._attr_device_info["serial_number"] == "test_device_123"
+        assert device_info_dict(entity._attr_device_info)["model"] == "99"
+        assert "hw_version" not in device_info_dict(entity._attr_device_info)
+        assert "sw_version" not in device_info_dict(entity._attr_device_info)
+        assert device_info_dict(entity._attr_device_info)["serial_number"] == "test_device_123"
 
     def test_blank_fields_are_ignored(self):
         entity = _StubEntity(
@@ -107,23 +108,23 @@ class TestUpdateDeviceInfoFromStatus:
 
         entity._update_device_info_from_status()
 
-        assert "model" not in entity._attr_device_info
-        assert "model_id" not in entity._attr_device_info
-        assert entity._attr_device_info["serial_number"] == "test_device_123"
+        assert "model" not in device_info_dict(entity._attr_device_info)
+        assert "model_id" not in device_info_dict(entity._attr_device_info)
+        assert device_info_dict(entity._attr_device_info)["serial_number"] == "test_device_123"
 
     def test_missing_status_leaves_device_info_unchanged(self):
         entity = _StubEntity(_make_device(live_status=None))
 
         entity._update_device_info_from_status()
 
-        assert entity._attr_device_info == {"serial_number": "test_device_123"}
+        assert device_info_dict(entity._attr_device_info) == {"serial_number": "test_device_123"}
 
     def test_empty_status_leaves_device_info_unchanged(self):
         entity = _StubEntity(_make_device(live_status={}))
 
         entity._update_device_info_from_status()
 
-        assert entity._attr_device_info == {"serial_number": "test_device_123"}
+        assert device_info_dict(entity._attr_device_info) == {"serial_number": "test_device_123"}
 
 
 @pytest.mark.parametrize(
